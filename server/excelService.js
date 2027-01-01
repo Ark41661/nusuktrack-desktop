@@ -58,20 +58,51 @@ const ROBOT_STATUS_PATTERN = /(PASPOR\s+VALID|PASPOR\s+TIDAK\s+VALID|TERIMA\s+NU
 const ROBOT_KET_PATTERN = /(Terbaca di percobaan|SCAN ULANG|Error Number|Halaman upload paspor|Upload file gagal|pasfoto|1 suku kata|biovisa)/i;
 
 function extractRobotStatusFallback(rowArr, colMap) {
-  const headerStatus = colMap.status !== undefined ? rawCellToString(rowArr[colMap.status]) : '';
+  let headerStatus = colMap.status !== undefined ? rawCellToString(rowArr[colMap.status]) : '';
   const headerKeterangan = colMap.keterangan !== undefined ? rawCellToString(rowArr[colMap.keterangan]) : '';
   let status = headerStatus;
   let keterangan = headerKeterangan;
+  let inferredProvinsi = '';
+
+  const reservedIdCols = new Set(
+    [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas].filter(
+      (v) => v !== undefined
+    )
+  );
+
+  // Jika ada 2 kolom 'status' (misal sheet Terima Edit Paspor: col 4 = "edit", col 7 = "PASPOR VALID"),
+  // atau jika kolom provinsi tidak ada headernya tapi sel berisi nama provinsi (misal "bangka belitung"),
+  // pindai sel non-identitas untuk melengkapi headerStatus (aksi perbaikan), status robot, & provinsi.
+  if (ROBOT_STATUS_PATTERN.test(headerStatus) || !headerStatus) {
+    for (let c = 0; c < rowArr.length; c++) {
+      if (reservedIdCols.has(c) || c === colMap.status) continue;
+      const cellVal = rawCellToString(rowArr[c]);
+      if (!cellVal || ROBOT_STATUS_PATTERN.test(cellVal)) continue;
+      const pClass = classifyPerbaikanStatus(cellVal, '');
+      if (pClass === 'EDIT_PASPOR' || pClass === 'TOLAK_PASPOR' || pClass === 'TOLAK_VERIFIKASI') {
+        headerStatus = cellVal;
+        break;
+      }
+    }
+  }
+
+  // Deteksi provinsi tanpa header (misal col 5 = "bangka belitung" di sheet All Data tanpa header Provinsi)
+  if (colMap.provinsi === undefined) {
+    for (let c = 0; c < rowArr.length; c++) {
+      if (reservedIdCols.has(c)) continue;
+      const cellVal = rawCellToString(rowArr[c]);
+      if (!cellVal || ROBOT_STATUS_PATTERN.test(cellVal)) continue;
+      const matchedProv = resolveProvinceFromName(cellVal);
+      if (matchedProv) {
+        inferredProvinsi = matchedProv.label;
+        break;
+      }
+    }
+  }
 
   const hasKnownStatus = ROBOT_STATUS_PATTERN.test(status);
   if (!hasKnownStatus) {
-    // Catatan: jangan masukkan colMap.keterangan ke reservedCols agar file seperti BANTEEN_ALL
-    // (yang menaruh 'GAGAL CEK' / 'PASPOR VALID' di kolom 'keterangan' dan alasannya di kolom sebelahnya) ikut terbaca!
-    const reservedCols = new Set(
-      [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas, colMap.status].filter(
-        (v) => v !== undefined
-      )
-    );
+    const reservedCols = new Set([...reservedIdCols, ...(colMap.status !== undefined ? [colMap.status] : [])]);
     for (let c = 0; c < rowArr.length; c++) {
       if (reservedCols.has(c)) continue;
       const cellVal = rawCellToString(rowArr[c]);
@@ -97,7 +128,7 @@ function extractRobotStatusFallback(rowArr, colMap) {
     }
   }
 
-  return { status, keterangan, headerStatus, headerKeterangan };
+  return { status, keterangan, headerStatus, headerKeterangan, inferredProvinsi };
 }
 
 function scoreRecordCompleteness(rec) {
@@ -185,7 +216,7 @@ function extractRecordsFromMatrix(matrix, sheetName = '') {
 
     if (!porsi && !nama && !paspor) continue;
 
-    const { status, keterangan, headerStatus, headerKeterangan } = extractRobotStatusFallback(rowArr, colMap);
+    const { status, keterangan, headerStatus, headerKeterangan, inferredProvinsi } = extractRobotStatusFallback(rowArr, colMap);
 
     records.push({
       rowIndex: r + 1,
@@ -195,7 +226,7 @@ function extractRecordsFromMatrix(matrix, sheetName = '') {
       nama,
       nomor_paspor: paspor,
       kabupaten: getVal('kabupaten') || sheetInferredKab,
-      provinsi: getVal('provinsi') || sheetInferredProv,
+      provinsi: getVal('provinsi') || inferredProvinsi || sheetInferredProv,
       petugas: getVal('petugas'),
       status,
       keterangan,

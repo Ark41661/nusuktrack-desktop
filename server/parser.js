@@ -274,11 +274,16 @@ function detectExcelFileType(headers = [], records = []) {
     hasCol((h) => h === 'VAKSINASI COVID19' || h === 'PELUNASAN') ||
     (hasCol((h) => h === 'NIK') && hasCol((h) => h === 'PETUGAS VERIFIKASI'));
 
-  const sample = records.slice(0, 120);
+  const sample = records.slice(0, 200);
   let robotMatchCount = 0;
   let perbaikanMatchCount = 0;
+  let petugasFilledCount = 0;
 
   for (const r of sample) {
+    if (String(r.petugas || '').trim()) {
+      petugasFilledCount++;
+    }
+
     const hStatus = r.header_status !== undefined ? r.header_status : r.status;
     const hKet = r.header_keterangan !== undefined ? r.header_keterangan : r.keterangan;
 
@@ -303,6 +308,9 @@ function detectExcelFileType(headers = [], records = []) {
     }
   }
 
+  const totalSample = sample.length || 1;
+  const petugasRatio = petugasFilledCount / totalSample;
+
   // 1. Prioritas: File SISKOHAT mentah 25 kolom
   if (hasSiskohatCols && robotMatchCount === 0 && !hasPetugasCol) {
     return {
@@ -311,11 +319,13 @@ function detectExcelFileType(headers = [], records = []) {
     };
   }
 
-  // 2. File Laporan / Tugas Tim Perbaikan (punya kolom Petugas atau aksi Edit/Upload Ulang/Tolak Holo di kolom header)
-  if (hasPetugasCol) {
+  // 2. File Laporan / Tugas Tim Perbaikan:
+  // Hanya jika mayoritas baris (>= 50%) memiliki nama Petugas, ATAU jumlah baris aksi perbaikan >= hasil robot.
+  // (Menghindari salah deteksi pada file gabungan seperti Bangka Belitung 1.151 baris hasil robot + 17 baris sheet Edit Paspor!)
+  if (hasPetugasCol && petugasRatio >= 0.5) {
     return {
       type: 'LAPORAN_PERBAIKAN',
-      reason: 'Terdeteksi kolom "Petugas" (file tugas / laporan kerja Tim Perbaikan Paspor).'
+      reason: 'Terdeteksi kolom "Petugas" pada mayoritas baris (file tugas / laporan Tim Perbaikan Paspor).'
     };
   }
   if (perbaikanMatchCount > 0 && perbaikanMatchCount >= robotMatchCount) {

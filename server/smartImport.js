@@ -492,20 +492,32 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
             let terimaSource = existing ? existing.terima_source : '';
             let terimaDate = existing ? existing.terima_date : '';
+            const recPetugas = normalizePetugasName(rec.petugas || '');
+            const recPerbClass = classifyPerbaikanStatus(
+              rec.header_status !== undefined ? rec.header_status : '',
+              rec.header_keterangan !== undefined ? rec.header_keterangan : ''
+            );
+            const hasEmbeddedEdit =
+              recPetugas !== '' &&
+              (recPerbClass === 'EDIT_PASPOR' || recPerbClass === 'TOLAK_PASPOR' || recPerbClass === 'TOLAK_VERIFIKASI');
+
             if (parsed.status_nusuk === 'TERIMA_NUSUK' && (!existing || existing.status_nusuk !== 'TERIMA_NUSUK')) {
               terimaDate = today;
-              if (existing && existing.status_perbaikan === 'EDIT_PASPOR') terimaSource = 'PERBAIKAN';
+              if (hasEmbeddedEdit || (existing && existing.status_perbaikan === 'EDIT_PASPOR')) terimaSource = 'PERBAIKAN';
               else if (existing && (existing.status_nusuk === 'GAGAL_CEK' || existing.retry_count > 0)) terimaSource = 'RETRY';
               else terimaSource = 'AWAL';
             }
 
             let nextPerbaikan = existing ? existing.status_perbaikan : 'NONE';
-            if (parsed.status_nusuk === 'TOLAK_NUSUK' && (!existing || nextPerbaikan === 'NONE' || nextPerbaikan === 'EDIT_PASPOR')) {
+            if (hasEmbeddedEdit) {
+              nextPerbaikan = recPerbClass;
+            } else if (parsed.status_nusuk === 'TOLAK_NUSUK' && (!existing || nextPerbaikan === 'NONE' || nextPerbaikan === 'EDIT_PASPOR')) {
               nextPerbaikan = 'BELUM_DIBAGI';
             } else if (parsed.status_nusuk === 'TOLAK_VERIFIKASI') {
               nextPerbaikan = 'TOLAK_VERIFIKASI';
             }
 
+            const nextPetugas = recPetugas || (existing ? existing.assigned_petugas : '');
             const nextRetry = (existing ? Number(existing.retry_count || 0) : 0) + (parsed.status_nusuk === 'GAGAL_CEK' ? 1 : 0);
             const nextLocked = parsed.status_nusuk === 'TERIMA_NUSUK' ? 1 : existing ? existing.is_locked_terima : 0;
 
@@ -513,13 +525,13 @@ function registerSmartImportRoutes(app, dbManager, upload) {
               dbManager.run(
                 `INSERT INTO master_jamaah (
                   nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
-                  status_nusuk, status_perbaikan, last_error_code, last_keterangan, last_raw_status,
+                  status_nusuk, status_perbaikan, assigned_petugas, last_error_code, last_keterangan, last_raw_status,
                   retry_count, is_locked_terima, terima_source, terima_date, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   porsi, rec.kloter || '', rec.nama || '(Tanpa Nama)', rec.nomor_paspor || '',
                   provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten,
-                  parsed.status_nusuk, nextPerbaikan, parsed.error_code || '', rec.keterangan || '', rec.status || '',
+                  parsed.status_nusuk, nextPerbaikan, nextPetugas, parsed.error_code || '', rec.keterangan || '', rec.status || '',
                   nextRetry, nextLocked, terimaSource, terimaDate, now, now
                 ]
               );
@@ -533,17 +545,28 @@ function registerSmartImportRoutes(app, dbManager, upload) {
                   provinsi_code = CASE WHEN ? > 0 THEN ? ELSE provinsi_code END,
                   provinsi_label = COALESCE(NULLIF(?, ''), provinsi_label),
                   kabupaten = COALESCE(NULLIF(?, ''), kabupaten),
-                  status_nusuk = ?, status_perbaikan = ?, last_error_code = ?, last_keterangan = ?, last_raw_status = ?,
+                  status_nusuk = ?, status_perbaikan = ?,
+                  assigned_petugas = COALESCE(NULLIF(?, ''), assigned_petugas),
+                  last_error_code = ?, last_keterangan = ?, last_raw_status = ?,
                   retry_count = ?, is_locked_terima = ?, terima_source = ?, terima_date = ?, updated_at = ?
                  WHERE nomor_porsi = ?`,
                 [
                   rec.kloter || '', rec.nama || '', rec.nomor_paspor || '',
                   provObj ? provObj.code : 0, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten,
-                  parsed.status_nusuk, nextPerbaikan, parsed.error_code || '', rec.keterangan || '', rec.status || '',
+                  parsed.status_nusuk, nextPerbaikan, nextPetugas, parsed.error_code || '', rec.keterangan || '', rec.status || '',
                   nextRetry, nextLocked, terimaSource, terimaDate, now, porsi
                 ]
               );
               st.updated++;
+            }
+
+            if (hasEmbeddedEdit) {
+              dbManager.run('DELETE FROM perbaikan_logs WHERE nomor_porsi = ? AND tanggal_kerja = ?', [porsi, tanggalKerja]);
+              dbManager.run(
+                `INSERT INTO perbaikan_logs (nomor_porsi, petugas, provinsi_code, provinsi_label, kabupaten, status_hasil, keterangan, tanggal_kerja, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [porsi, recPetugas, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, recPerbClass, rec.header_status || formatPerbaikanLabel(recPerbClass), tanggalKerja, now]
+              );
             }
 
             dbManager.run(
