@@ -1809,6 +1809,24 @@ function createServerApp(dbManager, options = {}) {
     }
   });
 
+  // Reset bersih database (otomatis membuat backup dulu sebelum mengosongkan tabel transaksi!)
+  app.post('/api/database/reset', (req, res) => {
+    try {
+      const backupInfo = dbManager.createBackup();
+      dbManager.run('DELETE FROM master_jamaah');
+      dbManager.run('DELETE FROM batch_robot');
+      dbManager.run('DELETE FROM batch_items');
+      dbManager.run('DELETE FROM import_vault');
+      dbManager.run('DELETE FROM status_history');
+      dbManager.run('DELETE FROM perbaikan_logs');
+      dbManager.run('DELETE FROM precheck_errors');
+      dbManager.save();
+      res.json({ ok: true, backup: backupInfo });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // Daftarkan rute Smart Import (Auto-Scan & Auto-Route)
   registerSmartImportRoutes(app, dbManager, upload);
 

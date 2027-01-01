@@ -12,6 +12,7 @@ export default function SettingsPage({ appInfo, setAppInfo, onConnectionChanged,
   const [petugasList, setPetugasList] = useState([]);
   const [newPetugas, setNewPetugas] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -105,6 +106,17 @@ export default function SettingsPage({ appInfo, setAppInfo, onConnectionChanged,
     try {
       const res = await apiPostJson('/api/backup', { folder: serverSettings.backup_folder });
       showToast(`Backup berhasil disimpan: ${res.backup.filename}`);
+      loadSettings();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleResetDatabase = async () => {
+    try {
+      const res = await apiPostJson('/api/database/reset', {});
+      setConfirmReset(false);
+      showToast(`Database berhasil dibersihkan! Backup otomatis tersimpan di: ${res.backup.filename}`);
       loadSettings();
     } catch (err) {
       showToast(err.message, 'error');
@@ -288,6 +300,37 @@ export default function SettingsPage({ appInfo, setAppInfo, onConnectionChanged,
             >
               Backup Sekarang (1-Klik)
             </button>
+          </div>
+
+          <div className="pt-2 border-t border-slate-200">
+            {!confirmReset ? (
+              <button
+                onClick={() => setConfirmReset(true)}
+                className="w-full py-2 px-3 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-semibold"
+              >
+                Reset Bersih Database (Backup Otomatis Dulu)
+              </button>
+            ) : (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 space-y-2">
+                <div className="font-bold text-rose-800">
+                  Yakin bersihkan semua data uji coba? Database lama otomatis di-backup dulu.
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={handleResetDatabase}
+                    className="flex-1 py-1.5 rounded bg-rose-600 text-white font-bold"
+                  >
+                    Ya, Backup &amp; Reset Bersih
+                  </button>
+                  <button
+                    onClick={() => setConfirmReset(false)}
+                    className="px-3 py-1.5 rounded bg-white border border-slate-300 text-slate-700 font-semibold"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

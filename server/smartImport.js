@@ -1,8 +1,10 @@
 /**
- * Smart Import Engine (Auto-Scan & Auto-Route)
- * Cukup drop 1 atau banyak file Excel (.xlsx / .xls 97-2003 / .csv):
- * - Tahap 1 (/api/smart-import/scan): Deteksi otomatis tipe file (Entry Data Master / Hasil Pasca-Robot / Laporan Perbaikan) + preview statistik tanpa mengubah database.
- * - Tahap 2 (/api/smart-import/commit): Proses tiap file ke jalur yang tepat (atau sesuai override user), otomatis memegang baris kosong sebagai Data Master, anti-duplikat, & arsip ke Vault.
+ * Smart Import Engine v2 (Auto-Scan, Database Diff Preview, Smart Merge & Field Enrichment)
+ * Memungkinkan user melempar banyak file Excel dari 1 minggu terakhir dalam urutan acak:
+ * - Zero duplikasi (kunci Nomor Porsi 10 digit, auto-pad 9->10 digit)
+ * - Status Rank Hierarchy: status tidak pernah turun mundur (BELUM_PROSES < GAGAL_CEK < TOLAK_NUSUK < TOLAK_VERIFIKASI < TERIMA_NUSUK)
+ * - Field Enrichment: otomatis melengkapi kolom kosong (kloter, provinsi, kabupaten, nomor_paspor, nama) dari file lain
+ * - Database Diff Preview saat Scan: tampilkan persis berapa +Data Baru/Terlompati, +Naik Status, +Lengkapi Kolom, & Duplikat Aman!
  */
 
 const fs = require('fs');
@@ -22,6 +24,19 @@ const {
   detectExcelFileType
 } = require('./parser');
 const { readExcelFile } = require('./excelService');
+
+const STATUS_RANK = {
+  BELUM_PROSES: 0,
+  PROSES_ROBOT: 0,
+  GAGAL_CEK: 1,
+  TOLAK_NUSUK: 2,
+  TOLAK_VERIFIKASI: 3,
+  TERIMA_NUSUK: 4
+};
+
+function getStatusRank(status) {
+  return STATUS_RANK[status] ?? 0;
+}
 
 function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
@@ -65,6 +80,16 @@ function resolveWilayahSmart(rec, existing = null, fallbackProvCode = null) {
   };
 }
 
+function hasMissingFieldsToEnrich(existing, rec, provObj, kabupaten) {
+  if (!existing) return false;
+  if (!existing.kloter && rec.kloter) return true;
+  if ((!existing.nama || existing.nama === '(Tanpa Nama)') && rec.nama) return true;
+  if (!existing.nomor_paspor && rec.nomor_paspor) return true;
+  if ((!existing.provinsi_code || Number(existing.provinsi_code) === 0) && provObj && provObj.code > 0) return true;
+  if (!existing.kabupaten && kabupaten) return true;
+  return false;
+}
+
 function formatPerbaikanLabel(code) {
   if (code === 'EDIT_PASPOR') return 'Edit Paspor / Perbaikan';
   if (code === 'TOLAK_PASPOR') return 'Tolak Paspor (Upload Ulang Kanwil)';
@@ -84,12 +109,19 @@ function registerSmartImportRoutes(app, dbManager, upload) {
   fs.mkdirSync(scanStoreDir, { recursive: true });
   const pendingScans = new Map();
 
-  // ==================== 1. AUTO-SCAN PREVIEW ====================
-  app.post('/api/smart-import/scan', upload.array('files', 20), async (req, res) => {
+  // ==================== 1. AUTO-SCAN + DATABASE DIFF PREVIEW ====================
+  app.post('/api/smart-import/scan', upload.array('files', 30), async (req, res) => {
     const files = req.files || [];
     if (files.length === 0) {
       return res.status(400).json({ error: 'Pilih minimal 1 file Excel (.xlsx / .xls / .csv) untuk dipindai.' });
     }
+
+    // Muat indeks cepat master_jamaah yang sudah ada di DB untuk diff preview real-time
+    const existingRows = dbManager.all(
+      'SELECT nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, kabupaten, status_nusuk, status_perbaikan, is_locked_terima FROM master_jamaah'
+    );
+    const existingMap = new Map();
+    for (const r of existingRows) existingMap.set(r.nomor_porsi, r);
 
     const scans = [];
     try {
@@ -111,10 +143,14 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             Number(existingVault.inserted_rows || 0) === 0 &&
             Number(existingVault.updated_rows || 0) === 0;
 
-          // Hitung preview statistik untuk membantu user memahami isi file
           const preview = {
             totalRows: records.length,
             provincesFound: [],
+            // Smart Diff vs Database (menunjukkan data yang terlompati / akan melengkapi!)
+            newToDb: 0,
+            willUpgradeStatus: 0,
+            willEnrichFields: 0,
+            alreadySameOrBetter: 0,
             // Master stats
             validMaster: 0,
             autoFix9Digit: 0,
@@ -134,9 +170,10 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
           const provSet = new Set();
           const petugasSet = new Set();
+          const seenInFile = new Set();
 
           for (const rec of records) {
-            const { provObj } = resolveWilayahSmart(rec, null, null);
+            const { provObj, kabupaten } = resolveWilayahSmart(rec, null, null);
             if (provObj) provSet.add(provObj.label);
 
             const pre = validatePreCheck(rec);
@@ -146,6 +183,9 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             } else {
               preview.formatErrors++;
             }
+
+            let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
+            if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
 
             const rClass = classifyRobotResult(rec.status, rec.keterangan);
             if (rClass.status_nusuk === 'TERIMA_NUSUK') preview.terima++;
@@ -164,6 +204,34 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             if (rec.petugas) {
               const pName = normalizePetugasName(rec.petugas);
               if (pName) petugasSet.add(pName);
+            }
+
+            // Hitung Smart Diff terhadap DB saat ini
+            if (/^\d{10}$/.test(porsi)) {
+              if (seenInFile.has(porsi)) {
+                preview.alreadySameOrBetter++;
+                continue;
+              }
+              seenInFile.add(porsi);
+
+              const ex = existingMap.get(porsi);
+              if (!ex) {
+                preview.newToDb++;
+              } else {
+                const canEnrich = hasMissingFieldsToEnrich(ex, rec, provObj, kabupaten);
+                let willUpgrade = false;
+                if (targetRoute === 'PASCA_ROBOT' && rClass.status_nusuk !== 'UNKNOWN') {
+                  if (ex.is_locked_terima !== 1 && getStatusRank(rClass.status_nusuk) > getStatusRank(ex.status_nusuk)) {
+                    willUpgrade = true;
+                  }
+                } else if (targetRoute === 'PERBAIKAN' && pClass !== 'PROSES_PERBAIKAN') {
+                  if (ex.status_perbaikan !== pClass) willUpgrade = true;
+                }
+
+                if (willUpgrade) preview.willUpgradeStatus++;
+                else if (canEnrich) preview.willEnrichFields++;
+                else preview.alreadySameOrBetter++;
+              }
             }
           }
 
@@ -208,7 +276,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
     }
   });
 
-  // ==================== 2. COMMIT AUTO-ROUTE ====================
+  // ==================== 2. COMMIT SMART MERGE (HIGHEST STATUS WINS + ENRICH) ====================
   app.post('/api/smart-import/commit', async (req, res) => {
     const items = Array.isArray(req.body?.items) ? req.body.items : [];
     if (items.length === 0) {
@@ -266,6 +334,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
         if (route === 'MASTER_ENTRY') {
           let inserted = 0;
+          let enriched = 0;
           let duplicateSkipped = 0;
           let formatErrors = 0;
           let autoFixed9Digit = 0;
@@ -289,8 +358,32 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             if (seen.has(porsi)) { duplicateSkipped++; continue; }
             seen.add(porsi);
 
-            const existing = dbManager.get('SELECT nomor_porsi FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
-            if (existing) { duplicateSkipped++; continue; }
+            const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
+            if (existing) {
+              // Smart Field Enrichment: lengkapi kolom yang masih kosong tanpa mengubah status!
+              if (hasMissingFieldsToEnrich(existing, rec, provObj, kabupaten)) {
+                dbManager.run(
+                  `UPDATE master_jamaah SET
+                    kloter = CASE WHEN kloter = '' THEN ? ELSE kloter END,
+                    nama = CASE WHEN nama = '' OR nama = '(Tanpa Nama)' THEN ? ELSE nama END,
+                    nomor_paspor = CASE WHEN nomor_paspor = '' THEN ? ELSE nomor_paspor END,
+                    provinsi_code = CASE WHEN provinsi_code = 0 AND ? > 0 THEN ? ELSE provinsi_code END,
+                    provinsi_label = CASE WHEN provinsi_label = '' THEN ? ELSE provinsi_label END,
+                    kabupaten = CASE WHEN kabupaten = '' THEN ? ELSE kabupaten END,
+                    updated_at = ?
+                   WHERE nomor_porsi = ?`,
+                  [
+                    rec.kloter || '', rec.nama || '', rec.nomor_paspor || '',
+                    provObj ? provObj.code : 0, provObj ? provObj.code : 0,
+                    provObj ? provObj.label : '', kabupaten || '', now, porsi
+                  ]
+                );
+                enriched++;
+              } else {
+                duplicateSkipped++;
+              }
+              continue;
+            }
 
             dbManager.run(
               `INSERT INTO master_jamaah (
@@ -307,18 +400,31 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             inserted++;
           }
 
-          dbManager.run(`UPDATE import_vault SET inserted_rows = ?, skipped_rows = ?, error_rows = ? WHERE id = ?`, [inserted, duplicateSkipped, formatErrors, vaultId]);
+          dbManager.run(
+            `UPDATE import_vault SET inserted_rows = ?, updated_rows = ?, skipped_rows = ?, error_rows = ? WHERE id = ?`,
+            [inserted, enriched, duplicateSkipped, formatErrors, vaultId]
+          );
           results.push({
             scanId: item.scanId,
             filename: meta.originalFilename,
             targetRoute: route,
             ok: true,
             vaultId,
-            summaryText: `Entry Data Master: ${inserted} data baru dipegang (${autoFixed9Digit} auto-fix 9→10 digit), ${duplicateSkipped} duplikat dilewati, ${formatErrors} error format.`,
-            stats: { inserted, autoFixed9Digit, duplicateSkipped, formatErrors }
+            summaryText: `Entry Data Master: +${inserted} baru (${autoFixed9Digit} auto-fix 9→10), +${enriched} dilengkapi kolom kosong, ${duplicateSkipped} duplikat aman, ${formatErrors} error format.`,
+            stats: { inserted, enriched, autoFixed9Digit, duplicateSkipped, formatErrors }
           });
         } else if (route === 'PASCA_ROBOT') {
-          const st = { terima: 0, tolak: 0, gagal: 0, tolakVerifikasi: 0, heldAsMaster: 0, protectedFinal: 0, inserted: 0, updated: 0 };
+          const st = {
+            terima: 0,
+            tolak: 0,
+            gagal: 0,
+            tolakVerifikasi: 0,
+            heldAsMaster: 0,
+            enriched: 0,
+            protectedDowngrade: 0,
+            inserted: 0,
+            updated: 0
+          };
 
           for (const rec of records) {
             let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
@@ -329,7 +435,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
             const { provObj, kabupaten } = resolveWilayahSmart(rec, existing, fallbackProvCode);
 
-            // Jika baris belum selesai dijalankan robot (kosong), tetap pegang di Data Master jika belum ada!
+            // Jika baris belum selesai dijalankan robot (kosong), pegang sebagai Data Master atau lengkapi kolom kosong
             if (parsed.status_nusuk === 'UNKNOWN') {
               if (!existing && /^\d{10}$/.test(porsi)) {
                 dbManager.run(
@@ -341,13 +447,45 @@ function registerSmartImportRoutes(app, dbManager, upload) {
                 );
                 st.heldAsMaster++;
                 st.inserted++;
+              } else if (existing && hasMissingFieldsToEnrich(existing, rec, provObj, kabupaten)) {
+                dbManager.run(
+                  `UPDATE master_jamaah SET
+                    kloter = CASE WHEN kloter = '' THEN ? ELSE kloter END,
+                    provinsi_code = CASE WHEN provinsi_code = 0 AND ? > 0 THEN ? ELSE provinsi_code END,
+                    provinsi_label = CASE WHEN provinsi_label = '' THEN ? ELSE provinsi_label END,
+                    kabupaten = CASE WHEN kabupaten = '' THEN ? ELSE kabupaten END,
+                    updated_at = ?
+                   WHERE nomor_porsi = ?`,
+                  [rec.kloter || '', provObj ? provObj.code : 0, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten || '', now, porsi]
+                );
+                st.enriched++;
               }
               continue;
             }
 
-            if (existing && existing.is_locked_terima === 1 && parsed.status_nusuk !== 'TERIMA_NUSUK') {
-              st.protectedFinal++;
-              continue;
+            // Smart Merge Priority: jangan pernah menurunkan status yang lebih baik/valid (termasuk file urutan acak 1 minggu!)
+            // Namun tetap lengkapi kolom kosong (kloter/provinsi/kabupaten) bila ada!
+            if (existing) {
+              const oldRank = getStatusRank(existing.status_nusuk);
+              const newRank = getStatusRank(parsed.status_nusuk);
+              const isLockedDowngrade = existing.is_locked_terima === 1 && parsed.status_nusuk !== 'TERIMA_NUSUK';
+              if (isLockedDowngrade || newRank < oldRank) {
+                if (hasMissingFieldsToEnrich(existing, rec, provObj, kabupaten)) {
+                  dbManager.run(
+                    `UPDATE master_jamaah SET
+                      kloter = CASE WHEN kloter = '' THEN ? ELSE kloter END,
+                      provinsi_code = CASE WHEN provinsi_code = 0 AND ? > 0 THEN ? ELSE provinsi_code END,
+                      provinsi_label = CASE WHEN provinsi_label = '' THEN ? ELSE provinsi_label END,
+                      kabupaten = CASE WHEN kabupaten = '' THEN ? ELSE kabupaten END,
+                      updated_at = ?
+                     WHERE nomor_porsi = ?`,
+                    [rec.kloter || '', provObj ? provObj.code : 0, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten || '', now, porsi]
+                  );
+                  st.enriched++;
+                }
+                st.protectedDowngrade++;
+                continue;
+              }
             }
 
             let terimaSource = existing ? existing.terima_source : '';
@@ -420,7 +558,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
           dbManager.run(
             `UPDATE import_vault SET inserted_rows = ?, updated_rows = ?, protected_rows = ? WHERE id = ?`,
-            [st.inserted, st.updated, st.protectedFinal, vaultId]
+            [st.inserted, st.updated, st.protectedDowngrade, vaultId]
           );
           results.push({
             scanId: item.scanId,
@@ -428,7 +566,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             targetRoute: route,
             ok: true,
             vaultId,
-            summaryText: `Pasca-Robot: ${st.terima} Terima, ${st.tolak} Tolak, ${st.gagal} Gagal Cek, ${st.tolakVerifikasi} Tolak Verif (+ ${st.heldAsMaster} baris kosong disimpan ke Data Master).`,
+            summaryText: `Pasca-Robot (Smart Merge): ${st.terima} Terima, ${st.tolak} Tolak, ${st.gagal} Gagal, ${st.tolakVerifikasi} Verif (+${st.heldAsMaster} disimpan ke Master, ${st.protectedDowngrade} status lebih tinggi dilindungi).`,
             stats: st
           });
         } else if (route === 'PERBAIKAN') {
@@ -513,7 +651,6 @@ function registerSmartImportRoutes(app, dbManager, upload) {
           });
         }
 
-        // Bersihkan file temp staged
         if (fs.existsSync(meta.stagedPath)) fs.unlinkSync(meta.stagedPath);
         pendingScans.delete(item.scanId);
       }
@@ -526,4 +663,4 @@ function registerSmartImportRoutes(app, dbManager, upload) {
   });
 }
 
-module.exports = { registerSmartImportRoutes };
+module.exports = { registerSmartImportRoutes, STATUS_RANK, getStatusRank };

@@ -270,7 +270,7 @@ async function buildRekapProvinsiWorkbook({
   const ws = wb.addWorksheet('Rekap Provinsi');
 
   // Judul utama
-  ws.mergeCells('A1:G1');
+  ws.mergeCells('A1:H1');
   const titleCell = ws.getCell('A1');
   titleCell.value = 'REKAPITULASI DATA PASPOR SUDAH TRIAL NUSUK';
   titleCell.font = { name: 'Calibri', size: 15, bold: true };
@@ -278,13 +278,13 @@ async function buildRekapProvinsiWorkbook({
   ws.getRow(1).height = 26;
 
   // Subjudul Tanggal
-  ws.mergeCells('A3:G3');
+  ws.mergeCells('A3:H3');
   const dateCell = ws.getCell('A3');
   dateCell.value = `Hari/ Tanggal: ${formatTanggalIndonesia(reportDate)}`;
   dateCell.font = { name: 'Calibri', size: 11, bold: true };
 
   // Subjudul Cut-off dengan jam warna merah persis gambar
-  ws.mergeCells('A4:G4');
+  ws.mergeCells('A4:H4');
   const cutoffCell = ws.getCell('A4');
   cutoffCell.value = {
     richText: [
@@ -294,17 +294,18 @@ async function buildRekapProvinsiWorkbook({
     ]
   };
 
-  // Lebar kolom
+  // Lebar kolom (Data masuk = acuan total Data Master, termasuk Belum Proses)
   ws.getColumn(1).width = 6;
   ws.getColumn(2).width = 28;
-  ws.getColumn(3).width = 14;
-  ws.getColumn(4).width = 17;
-  ws.getColumn(5).width = 15;
-  ws.getColumn(6).width = 14;
-  ws.getColumn(7).width = 13;
+  ws.getColumn(3).width = 16;
+  ws.getColumn(4).width = 15;
+  ws.getColumn(5).width = 17;
+  ws.getColumn(6).width = 15;
+  ws.getColumn(7).width = 14;
+  ws.getColumn(8).width = 13;
 
   // Header baris 5
-  const headers = ['No', 'Provinsi', 'Data masuk', 'Tolak Verifikasi', 'Terima Nusuk', 'Tolak Nusuk', 'Gagal Cek'];
+  const headers = ['No', 'Provinsi', 'Data masuk', 'Belum Proses', 'Tolak Verifikasi', 'Terima Nusuk', 'Tolak Nusuk', 'Gagal Cek'];
   const headerRow = ws.getRow(5);
   headers.forEach((h, i) => {
     const cell = headerRow.getCell(i + 1);
@@ -329,12 +330,13 @@ async function buildRekapProvinsiWorkbook({
     row.getCell(1).alignment = { horizontal: 'right' };
     row.getCell(2).value = p.provinsi;
     row.getCell(3).value = p.data_masuk > 0 ? p.data_masuk : null;
-    row.getCell(4).value = p.tolak_verifikasi > 0 ? p.tolak_verifikasi : null;
-    row.getCell(5).value = p.terima_nusuk > 0 ? p.terima_nusuk : null;
-    row.getCell(6).value = p.tolak_nusuk > 0 ? p.tolak_nusuk : null;
-    row.getCell(7).value = p.gagal_cek > 0 ? p.gagal_cek : null;
+    row.getCell(4).value = p.belum_proses > 0 ? p.belum_proses : null;
+    row.getCell(5).value = p.tolak_verifikasi > 0 ? p.tolak_verifikasi : null;
+    row.getCell(6).value = p.terima_nusuk > 0 ? p.terima_nusuk : null;
+    row.getCell(7).value = p.tolak_nusuk > 0 ? p.tolak_nusuk : null;
+    row.getCell(8).value = p.gagal_cek > 0 ? p.gagal_cek : null;
 
-    for (let c = 1; c <= 7; c++) {
+    for (let c = 1; c <= 8; c++) {
       const cell = row.getCell(c);
       cell.font = { name: 'Calibri', size: 11 };
       if (c >= 3) {
@@ -357,7 +359,7 @@ async function buildRekapProvinsiWorkbook({
   totalRow.getCell(1).value = 'JUMLAH TOTAL';
   totalRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
 
-  const cols = ['C', 'D', 'E', 'F', 'G'];
+  const cols = ['C', 'D', 'E', 'F', 'G', 'H'];
   cols.forEach((colLetter, idx) => {
     const cell = totalRow.getCell(3 + idx);
     cell.value = { formula: `SUM(${colLetter}6:${colLetter}${totalRowNum - 1})` };
@@ -365,7 +367,7 @@ async function buildRekapProvinsiWorkbook({
     cell.alignment = { horizontal: 'right', vertical: 'middle' };
   });
 
-  for (let c = 1; c <= 7; c++) {
+  for (let c = 1; c <= 8; c++) {
     const cell = totalRow.getCell(c);
     cell.font = { name: 'Calibri', size: 11, bold: true };
     cell.border = {

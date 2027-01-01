@@ -262,7 +262,8 @@ async function runTests() {
     assert.strictEqual(jabar.terima_nusuk, 2, 'JAWA BARAT harus 2 Terima Nusuk (1 Awal + 1 dari Perbaikan)');
     assert.strictEqual(jabar.tolak_nusuk, 1, 'JAWA BARAT harus 1 Tolak Nusuk (yang Tolak Paspor)');
     assert.strictEqual(jabar.gagal_cek, 1, 'JAWA BARAT harus 1 Gagal Cek');
-    assert.strictEqual(jabar.data_masuk, 4, 'Data Masuk harus tepat = 2 + 1 + 1 = 4');
+    assert.strictEqual(jabar.belum_proses, 1, 'JAWA BARAT harus 1 Belum Proses (baris yang hilang dari batch)');
+    assert.strictEqual(jabar.data_masuk, 5, 'Data Masuk (Total Master) harus tepat = 1 Belum + 2 Terima + 1 Tolak + 1 Gagal = 5');
     assert.strictEqual(dash.delta.AWAL, 1, 'Delta Awal hari ini = 1');
     assert.strictEqual(dash.delta.PERBAIKAN, 1, 'Delta Perbaikan hari ini = 1');
     console.log('   OK: Dual-status, laporan harian perbaikan, dan pelacakan delta lolos.');
@@ -279,7 +280,9 @@ async function runTests() {
     const ws1 = wbCheck.getWorksheet('Rekap Provinsi');
     assert.strictEqual(ws1.getCell('A1').value, 'REKAPITULASI DATA PASPOR SUDAH TRIAL NUSUK');
     assert.strictEqual(ws1.getCell('B15').value, 'JAWA BARAT');
-    assert.strictEqual(ws1.getCell('E15').value, 2); // Terima Nusuk Jawa Barat
+    assert.strictEqual(ws1.getCell('C15').value, 5); // Data Masuk (Total Master) Jawa Barat
+    assert.strictEqual(ws1.getCell('D15').value, 1); // Belum Proses Jawa Barat
+    assert.strictEqual(ws1.getCell('F15').value, 2); // Terima Nusuk Jawa Barat
     assert.strictEqual(ws1.getCell('C40').value.formula, 'SUM(C6:C39)');
     assert.strictEqual(wbCheck.worksheets.length, 3, 'Harus berisi 3 sheet: Rekap Provinsi, Rincian Kabupaten, Penambahan Harian');
     console.log('   OK: Format Excel 34 Provinsi + Rumus SUM + 3 Sheet lolos 100%!');
@@ -385,6 +388,39 @@ async function runTests() {
     const auditNyoman = await fetch(`${baseUrl}/api/audit/1400002002/history`).then((r) => r.json());
     assert.strictEqual(auditNyoman.jamaah.status_nusuk, 'BELUM_PROSES', 'Baris kosong di file hasil robot harus dipegang di Data Master');
     console.log('   OK: Smart Auto-Scan & Auto-Route 3 tipe file + pegang Master otomatis lolos 100%!');
+
+    console.log('10. Menguji Smart Merge Urutan Acak (File Lama Masuk Belakangan -> Anti Turun Status + Lengkapi Kolom Kosong)...');
+    // 1400002001 (MADE SUDAH VALID) sudah TERIMA_NUSUK tapi kloter kosong "".
+    // Sekarang file lama (GAGAL CEK, punya kloter "DPS-05") + 1 data hilang baru (1400002099) masuk via Smart Import!
+    const oldOutOfOrderPath = path.join(tmpRoot, 'FILE_LAMA_MINGGU_LALU.xlsx');
+    await createSampleExcel(
+      oldOutOfOrderPath,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, 'DPS-05', '1400002001', 'MADE SUDAH VALID', 'X5100002', 'KOTA DENPASAR', 'GAGAL CEK', 'Upload file gagal'],
+        [2, 'DPS-05', '1400002002', 'NYOMAN BELUM JALAN', 'X5100003', 'KOTA DENPASAR', 'PASPOR VALID', 'Terbaca di percobaan 1 (JPEG 640x460) - 11 dtk'],
+        [3, 'DPS-05', '1400002099', 'DATA YANG SEMPAT HILANG', 'X5100099', 'KOTA DENPASAR', 'PASPOR VALID', 'Terbaca di percobaan 1 (JPEG 640x460) - 11 dtk']
+      ]
+    );
+    const scanForm2 = new FormData();
+    scanForm2.append('files', new Blob([fs.readFileSync(oldOutOfOrderPath)]), path.basename(oldOutOfOrderPath));
+    const scan2 = await fetch(`${baseUrl}/api/smart-import/scan`, { method: 'POST', body: scanForm2 }).then((r) => r.json());
+    assert.strictEqual(scan2.scans[0].preview.newToDb, 1, 'Harus mendeteksi 1 data hilang/baru (1400002099)');
+    assert.strictEqual(scan2.scans[0].preview.willUpgradeStatus, 1, 'Harus mendeteksi 1 data naik status (1400002002 BELUM->TERIMA)');
+    assert.strictEqual(scan2.scans[0].preview.willEnrichFields, 1, 'Harus mendeteksi 1 data melengkapi kolom kloter (1400002001)');
+
+    await fetch(`${baseUrl}/api/smart-import/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ scanId: scan2.scans[0].scanId, targetRoute: scan2.scans[0].targetRoute, tanggal: '2026-01-01' }]
+      })
+    });
+
+    const auditMade = await fetch(`${baseUrl}/api/audit/1400002001/history`).then((r) => r.json());
+    assert.strictEqual(auditMade.jamaah.status_nusuk, 'TERIMA_NUSUK', 'Status TERIMA_NUSUK tidak boleh turun ke GAGAL_CEK');
+    assert.strictEqual(auditMade.jamaah.kloter, 'DPS-05', 'Kolom kloter yang tadinya kosong wajib dilengkapi jadi DPS-05!');
+    console.log('   OK: Smart Merge urutan acak + Field Enrichment + Database Diff Preview lolos 100%!');
 
     console.log('\nSEMUA PENGUJIAN END-TO-END NUSUKTRACK DESKTOP BERHASIL!');
   } finally {

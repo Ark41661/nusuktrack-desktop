@@ -89,7 +89,7 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
 
   const t = summary.totals;
   const pctTerima = t.data_masuk > 0 ? ((t.terima_nusuk / t.data_masuk) * 100).toFixed(1) : '0.0';
-  const sumCheck = t.tolak_verifikasi + t.terima_nusuk + t.tolak_nusuk + t.gagal_cek;
+  const sumCheck = (t.belum_proses || 0) + t.tolak_verifikasi + t.terima_nusuk + t.tolak_nusuk + t.gagal_cek;
   const isFormulaBalanced = sumCheck === t.data_masuk;
 
   return (
@@ -143,13 +143,13 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm">
-          <div className="text-xs text-slate-500">Data Masuk (Trial)</div>
+          <div className="text-xs text-slate-500">Data Masuk (Total Master)</div>
           <div className="text-2xl font-bold font-mono text-slate-900 mt-1">
             {t.data_masuk.toLocaleString('id-ID')}
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Master dipegang: <strong>{(t.total_master || 0).toLocaleString('id-ID')}</strong> &bull; Sisa:{' '}
-            {(t.belum_proses || 0).toLocaleString('id-ID')}
+            Sudah trial: <strong>{(t.sudah_trial || 0).toLocaleString('id-ID')}</strong> &bull; Belum:{' '}
+            <strong>{(t.belum_proses || 0).toLocaleString('id-ID')}</strong>
           </div>
         </div>
         <div className="bg-white border border-emerald-200 rounded-xl p-3.5 shadow-sm">
@@ -202,7 +202,8 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
           <CheckCircle2 className="w-4 h-4" />
           <span>
             Rumus {isFormulaBalanced ? '100% COCOK' : 'PERLU CEK'}: {t.data_masuk.toLocaleString('id-ID')} ={' '}
-            {t.tolak_verifikasi} + {t.terima_nusuk.toLocaleString('id-ID')} + {t.tolak_nusuk} + {t.gagal_cek}
+            {(t.belum_proses || 0).toLocaleString('id-ID')} (Belum) + {t.tolak_verifikasi} +{' '}
+            {t.terima_nusuk.toLocaleString('id-ID')} + {t.tolak_nusuk} + {t.gagal_cek}
           </span>
         </div>
       </div>
@@ -244,7 +245,8 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
                   <th className="py-2 px-2.5 text-center w-10">No</th>
                   <th className="py-2 px-2.5 text-left">Provinsi</th>
                   <th className="py-2 px-2.5 text-right">Data masuk</th>
-                  <th className="py-2 px-2.5 text-right">Tolak Verifikasi</th>
+                  <th className="py-2 px-2.5 text-right">Belum Proses</th>
+                  <th className="py-2 px-2.5 text-right">Tolak Verif</th>
                   <th className="py-2 px-2.5 text-right">Terima Nusuk</th>
                   <th className="py-2 px-2.5 text-right">Tolak Nusuk</th>
                   <th className="py-2 px-2.5 text-right">Gagal Cek</th>
@@ -263,8 +265,11 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
                     >
                       <td className="py-2 px-2.5 text-center font-mono text-slate-500">{p.no}</td>
                       <td className="py-2 px-2.5 text-slate-800">{p.provinsi}</td>
-                      <td className="py-2 px-2.5 text-right font-mono">
+                      <td className="py-2 px-2.5 text-right font-mono font-semibold">
                         {p.data_masuk > 0 ? p.data_masuk.toLocaleString('id-ID') : ''}
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono text-slate-500">
+                        {p.belum_proses > 0 ? p.belum_proses.toLocaleString('id-ID') : ''}
                       </td>
                       <td className="py-2 px-2.5 text-right font-mono text-indigo-600">
                         {p.tolak_verifikasi > 0 ? p.tolak_verifikasi.toLocaleString('id-ID') : ''}
@@ -286,6 +291,7 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
                 <tr>
                   <td colSpan={2} className="py-2.5 px-3 text-center">JUMLAH TOTAL</td>
                   <td className="py-2.5 px-2.5 text-right font-mono">{t.data_masuk.toLocaleString('id-ID')}</td>
+                  <td className="py-2.5 px-2.5 text-right font-mono text-slate-600">{(t.belum_proses || 0).toLocaleString('id-ID')}</td>
                   <td className="py-2.5 px-2.5 text-right font-mono text-indigo-700">{t.tolak_verifikasi.toLocaleString('id-ID')}</td>
                   <td className="py-2.5 px-2.5 text-right font-mono text-emerald-700">{t.terima_nusuk.toLocaleString('id-ID')}</td>
                   <td className="py-2.5 px-2.5 text-right font-mono text-amber-700">{t.tolak_nusuk.toLocaleString('id-ID')}</td>

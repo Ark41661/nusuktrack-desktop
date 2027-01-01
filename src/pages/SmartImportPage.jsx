@@ -128,7 +128,7 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
           {scanning ? 'Sedang memindai struktur kolom & isi file Excel...' : 'Pilih 1 atau Banyak File Excel Sekaligus (Semua Jenis)'}
         </div>
         <div className="text-xs text-slate-500 mt-1 max-w-xl mx-auto">
-          Tidak perlu bingung pilih menu! File SISKOHAT mentah otomatis masuk <strong>Data Master</strong>, file dengan hasil robot otomatis masuk <strong>Pasca-Robot</strong> (sisa baris kosong ikut dipegang di Master), dan file dengan kolom Petugas otomatis masuk <strong>Tim Perbaikan</strong>.
+          Anda bisa melempar <strong>banyak file dari seminggu terakhir dalam urutan acak</strong> sekaligus! Sistem otomatis menggabungkan tanpa duplikat, melengkapi kolom kosong, dan selalu mempertahankan status paling valid (tidak pernah turun status).
         </div>
         <input
           type="file"
@@ -200,6 +200,26 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
 
                   {!it.error && it.preview && (
                     <>
+                      {/* Smart Diff vs Database (menjawab: mana data baru/hilang, naik status, lengkapi kolom, duplikat!) */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="p-2 rounded-lg bg-emerald-50 border border-emerald-200">
+                          <div className="text-[11px] text-emerald-700">Data Baru / Terlompati</div>
+                          <div className="text-base font-bold font-mono text-emerald-800">+{it.preview.newToDb || 0}</div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-indigo-50 border border-indigo-200">
+                          <div className="text-[11px] text-indigo-700">Naik / Update Status</div>
+                          <div className="text-base font-bold font-mono text-indigo-800">+{it.preview.willUpgradeStatus || 0}</div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-sky-50 border border-sky-200">
+                          <div className="text-[11px] text-sky-700">Lengkapi Kolom Kosong</div>
+                          <div className="text-base font-bold font-mono text-sky-800">+{it.preview.willEnrichFields || 0}</div>
+                        </div>
+                        <div className="p-2 rounded-lg bg-slate-50 border border-slate-200">
+                          <div className="text-[11px] text-slate-500">Duplikat Aman (Skip)</div>
+                          <div className="text-base font-bold font-mono text-slate-700">{it.preview.alreadySameOrBetter || 0}</div>
+                        </div>
+                      </div>
+
                       {/* Preview Numbers */}
                       <div className="flex flex-wrap gap-2 bg-slate-50 border border-slate-200 rounded-lg p-2.5 font-mono">
                         <span>Total Baris: <strong>{it.preview.totalRows}</strong></span>

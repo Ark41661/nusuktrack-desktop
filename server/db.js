@@ -272,17 +272,22 @@ class DatabaseManager {
 
     const rows = PROVINCES.map((p) => {
       const m = byCode.get(p.code) || {};
+      const totalMaster = Number(m.total_master || 0);
+      const belumProsesTotal = Number(m.belum_proses || 0) + Number(m.proses_robot || 0);
+      const sudahTrial = Number(m.data_masuk || 0);
       return {
         no: p.code,
         provinsi_code: p.code,
         provinsi: p.label,
-        total_master: Number(m.total_master || 0),
-        data_masuk: Number(m.data_masuk || 0),
+        total_master: totalMaster,
+        // Data Masuk = acuan total Data Master (sudah diproses maupun belum diproses)
+        data_masuk: totalMaster,
+        sudah_trial: sudahTrial,
         tolak_verifikasi: Number(m.tolak_verifikasi || 0),
         terima_nusuk: Number(m.terima_nusuk || 0),
         tolak_nusuk: Number(m.tolak_nusuk || 0),
         gagal_cek: Number(m.gagal_cek || 0),
-        belum_proses: Number(m.belum_proses || 0),
+        belum_proses: belumProsesTotal,
         proses_robot: Number(m.proses_robot || 0)
       };
     });
@@ -291,6 +296,7 @@ class DatabaseManager {
       (acc, r) => {
         acc.total_master += r.total_master;
         acc.data_masuk += r.data_masuk;
+        acc.sudah_trial += r.sudah_trial;
         acc.tolak_verifikasi += r.tolak_verifikasi;
         acc.terima_nusuk += r.terima_nusuk;
         acc.tolak_nusuk += r.tolak_nusuk;
@@ -302,6 +308,7 @@ class DatabaseManager {
       {
         total_master: 0,
         data_masuk: 0,
+        sudah_trial: 0,
         tolak_verifikasi: 0,
         terima_nusuk: 0,
         tolak_nusuk: 0,
