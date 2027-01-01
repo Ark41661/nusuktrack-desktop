@@ -50,16 +50,12 @@ export default function SettingsPage({ appInfo, setAppInfo, onConnectionChanged,
 
   const handleCheckUpdate = async (source) => {
     if (!window.nusukDesktop) {
-      return showToast('Fitur auto-update berjalan pada aplikasi Desktop Installer (.exe).', 'warning');
+      return showToast('Fitur pembaruan otomatis aktif pada aplikasi Desktop (.exe).', 'warning');
     }
     setCheckingUpdate(true);
+    showToast(`Memeriksa pembaruan (${source === 'github' ? 'Internet / GitHub' : 'Host LAN'})...`);
     try {
-      const res = await window.nusukDesktop.checkUpdate({ source, hostUrl });
-      if (res.ok) {
-        showToast(`Pengecekan update (${source === 'github' ? 'GitHub Internet' : 'Host LAN'}) selesai.`);
-      } else {
-        showToast(res.message || 'Belum ada rilis baru.', 'warning');
-      }
+      await window.nusukDesktop.checkUpdate({ source, hostUrl });
     } finally {
       setCheckingUpdate(false);
     }
@@ -202,8 +198,8 @@ export default function SettingsPage({ appInfo, setAppInfo, onConnectionChanged,
 
           <label className="flex items-center justify-between p-2.5 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
             <div>
-              <div className="font-semibold text-slate-800">Auto-Update via Internet (Opsional)</div>
-              <div className="text-[11px] text-slate-500">Cek otomatis rilis baru di GitHub saat aplikasi dibuka</div>
+              <div className="font-semibold text-slate-800">Pembaruan Otomatis (Tanpa Install Ulang)</div>
+              <div className="text-[11px] text-slate-500">Cek otomatis saat pertama buka &amp; setiap 30 menit (unduh di latar belakang)</div>
             </div>
             <input
               type="checkbox"

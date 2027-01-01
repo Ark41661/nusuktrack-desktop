@@ -35,6 +35,7 @@ export default function App() {
   const [provinces, setProvinces] = useState([]);
   const [toast, setToast] = useState(null);
   const [updateBanner, setUpdateBanner] = useState(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const showToast = useCallback((message, type = 'info') => {
@@ -76,6 +77,13 @@ export default function App() {
         }
         cleanupUpdate = window.nusukDesktop.onUpdateStatus((payload) => {
           setUpdateBanner(payload);
+          if (payload.state === 'downloaded') {
+            setUpdateDismissed(false);
+          } else if (payload.state === 'not-available' && payload.manual) {
+            showToast(payload.message, 'info');
+          } else if (payload.state === 'error' && payload.manual) {
+            showToast(payload.message, 'warning');
+          }
         });
       }
       await checkServerConnection();
@@ -157,6 +165,17 @@ export default function App() {
             </button>
           </div>
 
+          {/* Pill Update Siap di Topbar (muncul jika user klik Nanti Saja) */}
+          {updateBanner?.state === 'downloaded' && updateDismissed && (
+            <button
+              onClick={() => setUpdateDismissed(false)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm animate-pulse"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Update v{updateBanner.version} Siap
+            </button>
+          )}
+
           {/* Connection Status */}
           <button
             onClick={checkServerConnection}
@@ -177,33 +196,86 @@ export default function App() {
         </div>
       </header>
 
-      {/* Auto-Update Notification Bar */}
-      {updateBanner && updateBanner.state !== 'not-available' && (
-        <div className="bg-indigo-600 text-white px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 font-medium">
-            <Download className="w-4 h-4" />
-            <span>{updateBanner.message}</span>
-          </div>
-          <div className="flex items-center gap-2">
-            {updateBanner.state === 'available' && (
-              <button
-                onClick={() => window.nusukDesktop?.downloadUpdate()}
-                className="px-3 py-1 rounded bg-white text-indigo-700 font-semibold hover:bg-indigo-50"
-              >
-                Unduh Update Sekarang
-              </button>
-            )}
-            {updateBanner.state === 'downloaded' && (
-              <button
-                onClick={() => window.nusukDesktop?.installUpdate()}
-                className="px-3 py-1 rounded bg-emerald-400 text-slate-900 font-bold hover:bg-emerald-300"
-              >
-                Restart &amp; Pasang Update
-              </button>
-            )}
-            <button onClick={() => setUpdateBanner(null)} className="opacity-80 hover:opacity-100">
+      {/* Friendly Floating Update Card (Ramah Orang Awam — tidak mengganggu pekerjaan) */}
+      {updateBanner && !updateDismissed && (updateBanner.state === 'available' || updateBanner.state === 'downloading') && (
+        <div className="fixed bottom-5 right-5 z-50 w-80 sm:w-96 bg-white border border-slate-200 rounded-2xl shadow-xl p-4 space-y-2.5 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                <Download className="w-4 h-4 animate-bounce" />
+              </div>
+              <div>
+                <div className="font-bold text-slate-900 text-sm">
+                  Pembaruan Baru Ditemukan {updateBanner.version ? `(v${updateBanner.version})` : ''}
+                </div>
+                <div className="text-slate-500">Sedang mengunduh otomatis di latar belakang...</div>
+              </div>
+            </div>
+            <button
+              onClick={() => setUpdateDismissed(true)}
+              title="Sembunyikan sementara"
+              className="text-slate-400 hover:text-slate-600"
+            >
               <X className="w-4 h-4" />
             </button>
+          </div>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px] font-medium text-slate-600">
+              <span>Anda tetap bisa bekerja seperti biasa</span>
+              <span className="font-mono font-bold text-indigo-600">{updateBanner.percent || 0}%</span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className="h-full bg-indigo-600 rounded-full transition-all duration-300"
+                style={{ width: `${Math.max(8, updateBanner.percent || 0)}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {updateBanner && !updateDismissed && updateBanner.state === 'downloaded' && (
+        <div className="fixed bottom-5 right-5 z-50 w-80 sm:w-[400px] bg-white border-2 border-emerald-500 rounded-2xl shadow-2xl p-4 space-y-3 text-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-bold text-slate-900 text-sm">
+                  Pembaruan v{updateBanner.version} Siap Dipasang!
+                </div>
+                <div className="text-emerald-700 font-medium">Tidak perlu install ulang &bull; Data 100% aman</div>
+              </div>
+            </div>
+            <button
+              onClick={() => setUpdateDismissed(true)}
+              className="text-slate-400 hover:text-slate-600"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-slate-600 leading-relaxed">
+            Pembaruan sudah selesai diunduh. Klik <strong>Perbarui Sekarang</strong> agar aplikasi menutup sebentar (3–5 detik) lalu langsung terbuka kembali dengan versi baru.
+          </p>
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              onClick={() => window.nusukDesktop?.installUpdate()}
+              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition"
+            >
+              Perbarui Sekarang
+            </button>
+            <button
+              onClick={() => setUpdateDismissed(true)}
+              className="py-2.5 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
+            >
+              Nanti Saja
+            </button>
+          </div>
+          <div className="text-[11px] text-slate-400 text-center">
+            Jika pilih Nanti Saja, pembaruan otomatis terpasang saat aplikasi ditutup.
           </div>
         </div>
       )}

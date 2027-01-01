@@ -17,6 +17,9 @@ const { createServerApp, getLocalLanIps } = require('../server/app');
 let mainWindow = null;
 let dbManager = null;
 let httpServer = null;
+let updateInterval = null;
+let isManualUpdateCheck = false;
+let latestUpdateState = null;
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'client-config.json');
@@ -50,8 +53,47 @@ function saveLocalConfig(partial) {
 }
 
 function sendUpdateStatus(payload) {
+  latestUpdateState = payload;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+async function runUpdateCheck({ source = 'github', hostUrl = '', manual = false } = {}) {
+  if (!app.isPackaged) {
+    if (manual) {
+      sendUpdateStatus({
+        state: 'info',
+        manual: true,
+        message: 'Mode uji coba: Auto-update aktif otomatis pada versi installer (.exe).'
+      });
+    }
+    return { ok: false, message: 'Mode development' };
+  }
+
+  isManualUpdateCheck = manual;
+  try {
+    if (source === 'lan' && hostUrl) {
+      const cleanHost = hostUrl.replace(/\/+$/, '');
+      autoUpdater.setFeedURL({ provider: 'generic', url: `${cleanHost}/updates` });
+    } else {
+      autoUpdater.setFeedURL({
+        provider: 'github',
+        owner: 'Ark41661',
+        repo: 'nusuktrack-desktop'
+      });
+    }
+    const res = await autoUpdater.checkForUpdates();
+    return { ok: true, version: res?.updateInfo?.version || app.getVersion() };
+  } catch (err) {
+    if (manual) {
+      sendUpdateStatus({
+        state: 'error',
+        manual: true,
+        message: 'Belum bisa terhubung ke server pembaruan. Pastikan koneksi internet/LAN aktif lalu coba lagi.'
+      });
+    }
+    return { ok: false, message: err.message };
   }
 }
 
@@ -73,46 +115,72 @@ async function startEmbeddedHostServer(port = 8484) {
 }
 
 function setupAutoUpdater() {
-  autoUpdater.autoDownload = false;
+  // Unduh otomatis diam-diam di latar belakang agar saat siap user tinggal 1 klik (tanpa install ulang)
+  autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
-    sendUpdateStatus({ state: 'checking', message: 'Memeriksa pembaruan aplikasi...' });
+    if (isManualUpdateCheck) {
+      sendUpdateStatus({
+        state: 'checking',
+        manual: true,
+        message: 'Sedang memeriksa apakah ada versi terbaru...'
+      });
+    }
   });
+
   autoUpdater.on('update-available', (info) => {
     sendUpdateStatus({
       state: 'available',
       version: info.version,
       releaseDate: info.releaseDate,
-      message: `Versi baru v${info.version} tersedia!`
+      percent: 0,
+      message: `Versi baru v${info.version} ditemukan! Sedang mengunduh di latar belakang...`
     });
   });
+
   autoUpdater.on('update-not-available', (info) => {
-    sendUpdateStatus({
-      state: 'not-available',
-      version: info?.version || app.getVersion(),
-      message: `Aplikasi sudah versi terbaru (v${app.getVersion()}).`
-    });
+    if (isManualUpdateCheck) {
+      sendUpdateStatus({
+        state: 'not-available',
+        manual: true,
+        version: info?.version || app.getVersion(),
+        message: `Aplikasi Anda sudah versi paling baru (v${app.getVersion()}).`
+      });
+    }
+    isManualUpdateCheck = false;
   });
+
   autoUpdater.on('download-progress', (progress) => {
+    const pct = Math.max(0, Math.min(100, Math.round(progress.percent || 0)));
     sendUpdateStatus({
       state: 'downloading',
-      percent: Math.round(progress.percent || 0),
-      message: `Mengunduh update... ${Math.round(progress.percent || 0)}%`
+      version: latestUpdateState?.version || '',
+      percent: pct,
+      message: `Menyiapkan pembaruan (${pct}%)... Anda tetap bisa bekerja seperti biasa.`
     });
   });
+
   autoUpdater.on('update-downloaded', (info) => {
+    isManualUpdateCheck = false;
     sendUpdateStatus({
       state: 'downloaded',
       version: info.version,
-      message: `v${info.version} siap dipasang. Klik Restart untuk memperbarui.`
+      percent: 100,
+      message: `Pembaruan v${info.version} sudah siap dipasang!`
     });
   });
-  autoUpdater.on('error', (err) => {
-    sendUpdateStatus({
-      state: 'error',
-      message: `Gagal memeriksa update: ${err?.message || 'Tidak ada koneksi / belum ada rilis'}`
-    });
+
+  autoUpdater.on('error', () => {
+    // Saat cek berkala di latar belakang (offline), jangan munculkan pesan error yang mengganggu
+    if (isManualUpdateCheck) {
+      sendUpdateStatus({
+        state: 'error',
+        manual: true,
+        message: 'Belum bisa memeriksa pembaruan. Pastikan internet atau jaringan LAN aktif.'
+      });
+    }
+    isManualUpdateCheck = false;
   });
 }
 
@@ -148,11 +216,19 @@ async function createWindow() {
     await mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
-  // Opsional Auto-Update lewat Internet (GitHub Releases) jika diaktifkan & dalam mode packaged
+  // Cek pembaruan otomatis saat pertama kali dibuka + berkala setiap 30 menit (siang hari)
   if (app.isPackaged && cfg.autoUpdateInternet) {
-    setTimeout(() => {
-      autoUpdater.checkForUpdates().catch(() => {});
-    }, 3500);
+    const triggerAutoCheck = () => {
+      const currentCfg = readLocalConfig();
+      if (!currentCfg.autoUpdateInternet) return;
+      // Jangan cek lagi jika pembaruan sudah selesai diunduh
+      if (latestUpdateState?.state === 'downloaded' || latestUpdateState?.state === 'downloading') return;
+      runUpdateCheck({ source: 'github', manual: false }).catch(() => {});
+    };
+
+    setTimeout(triggerAutoCheck, 3500);
+    if (updateInterval) clearInterval(updateInterval);
+    updateInterval = setInterval(triggerAutoCheck, 30 * 60 * 1000); // Setiap 30 menit
   }
 }
 
@@ -166,6 +242,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  if (updateInterval) clearInterval(updateInterval);
   const cfg = readLocalConfig();
   if (dbManager && cfg.autoBackupOnClose) {
     try {
@@ -220,28 +297,7 @@ ipcMain.handle('shell:open-path', async (_event, targetPath) => {
 });
 
 ipcMain.handle('updater:check', async (_event, { source = 'github', hostUrl = '' } = {}) => {
-  if (!app.isPackaged) {
-    return {
-      ok: false,
-      message: 'Mode development: Auto-update aktif setelah di-build menjadi installer .exe (GitHub Releases Ark41661/nusuktrack-desktop).'
-    };
-  }
-  try {
-    if (source === 'lan' && hostUrl) {
-      const cleanHost = hostUrl.replace(/\/+$/, '');
-      autoUpdater.setFeedURL({ provider: 'generic', url: `${cleanHost}/updates` });
-    } else {
-      autoUpdater.setFeedURL({
-        provider: 'github',
-        owner: 'Ark41661',
-        repo: 'nusuktrack-desktop'
-      });
-    }
-    const res = await autoUpdater.checkForUpdates();
-    return { ok: true, version: res?.updateInfo?.version || app.getVersion() };
-  } catch (err) {
-    return { ok: false, message: err.message };
-  }
+  return runUpdateCheck({ source, hostUrl, manual: true });
 });
 
 ipcMain.handle('updater:download', async () => {
@@ -254,6 +310,7 @@ ipcMain.handle('updater:download', async () => {
 });
 
 ipcMain.handle('updater:install', () => {
-  autoUpdater.quitAndInstall(false, true);
+  // isSilent = true (tanpa jendela wizard Next-Next / bukan install ulang), isForceRunAfter = true (otomatis buka lagi)
+  autoUpdater.quitAndInstall(true, true);
   return { ok: true };
 });

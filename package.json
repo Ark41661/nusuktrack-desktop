@@ -1,7 +1,7 @@
 {
   "name": "nusuktrack-desktop",
   "productName": "NusukTrack Desktop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Aplikasi Desktop Pra-Robot, Pasca-Robot, Tim Perbaikan Paspor & Rekapitulasi Trial Nusuk 34 Provinsi",
   "author": "Ark41661 <daffagans203@gmail.com>",
   "main": "dist-electron/main.cjs",
