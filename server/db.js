@@ -25,7 +25,15 @@ class DatabaseManager {
     fs.mkdirSync(this.backupDir, { recursive: true });
     fs.mkdirSync(this.exportDir, { recursive: true });
 
-    this.SQL = await initSqlJs();
+    const unpackedWasm = path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), 'sql-wasm.wasm');
+    const localWasm = path.join(__dirname, 'sql-wasm.wasm');
+    let sqlConfig;
+    if (fs.existsSync(unpackedWasm)) {
+      sqlConfig = { wasmBinary: fs.readFileSync(unpackedWasm) };
+    } else if (fs.existsSync(localWasm)) {
+      sqlConfig = { wasmBinary: fs.readFileSync(localWasm) };
+    }
+    this.SQL = await initSqlJs(sqlConfig);
     if (fs.existsSync(this.dbPath)) {
       const buffer = fs.readFileSync(this.dbPath);
       this.db = new this.SQL.Database(buffer);

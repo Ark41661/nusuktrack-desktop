@@ -1,18 +1,20 @@
 {
   "name": "nusuktrack-desktop",
   "productName": "NusukTrack Desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Aplikasi Desktop Pra-Robot, Pasca-Robot, Tim Perbaikan Paspor & Rekapitulasi Trial Nusuk 34 Provinsi",
   "author": "Ark41661 <daffagans203@gmail.com>",
-  "main": "electron/main.js",
+  "main": "dist-electron/main.cjs",
   "scripts": {
     "dev:vite": "vite",
     "dev:server": "node server/standalone.js",
     "build:ui": "vite build",
-    "start": "electron .",
+    "build:electron": "node scripts/build-electron.js",
+    "build:all": "npm run build:ui && npm run build:electron",
+    "start": "npm run build:electron && electron .",
     "test": "node tests/workflow.test.js",
-    "dist:win": "npm run build:ui && electron-builder --win nsis --publish never",
-    "dist:win:publish": "npm run build:ui && electron-builder --win nsis --publish always"
+    "dist:win": "npm run build:all && electron-builder --win nsis --publish never",
+    "dist:win:publish": "npm run build:all && electron-builder --win nsis --publish always"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -42,12 +44,15 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*",
-      "server/**/*",
+      "dist-electron/**/*",
+      "!node_modules/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "dist-electron/sql-wasm.wasm"
+    ],
     "extraMetadata": {
-      "main": "electron/main.js"
+      "main": "dist-electron/main.cjs"
     },
     "win": {
       "signAndEditExecutable": false,
