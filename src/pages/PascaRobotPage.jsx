@@ -5,6 +5,7 @@ import { apiGet, apiPostForm, downloadFileFromApi } from '../api';
 export default function PascaRobotPage({ provinces, refreshTick, showToast, onDataChanged }) {
   const [fallbackProv, setFallbackProv] = useState('');
   const [batchId, setBatchId] = useState('');
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
   const [batches, setBatches] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [lastImport, setLastImport] = useState(null);
@@ -36,6 +37,7 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
       Array.from(fileList).forEach((f) => fd.append('files', f));
       if (fallbackProv) fd.append('provinsi_code', fallbackProv);
       if (batchId) fd.append('batch_id', batchId);
+      if (allowDuplicate) fd.append('allow_duplicate_file', 'true');
 
       const res = await apiPostForm('/api/pasca-robot/import', fd);
       setLastImport(res);
@@ -115,6 +117,16 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
             </select>
           </label>
         </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={allowDuplicate}
+            onChange={(e) => setAllowDuplicate(e.target.checked)}
+            className="accent-emerald-600"
+          />
+          <span>Izinkan import ulang file yang sama (status final TERIMA NUSUK tetap terlindungi)</span>
+        </label>
 
         <label className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer transition bg-slate-50/50">
           <UploadCloud className="w-8 h-8 text-emerald-600 mx-auto mb-2" />

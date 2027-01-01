@@ -608,7 +608,11 @@ function createServerApp(dbManager, options = {}) {
       for (const file of files) {
         const fileHash = sha256File(file.path);
         const existingVault = dbManager.get('SELECT * FROM import_vault WHERE file_hash = ?', [fileHash]);
-        if (existingVault && !allowDuplicateFile) {
+        const prevWasEmptyImport =
+          existingVault &&
+          Number(existingVault.inserted_rows || 0) === 0 &&
+          Number(existingVault.updated_rows || 0) === 0;
+        if (existingVault && !allowDuplicateFile && !prevWasEmptyImport) {
           fs.unlinkSync(file.path);
           aggregate.filesRejectedDuplicate++;
           resultsPerFile.push({
@@ -660,8 +664,9 @@ function createServerApp(dbManager, options = {}) {
         };
 
         for (const rec of records) {
-          const porsi = sanitizeNomorPorsi(rec.nomor_porsi);
+          let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
           if (!porsi) continue;
+          if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
 
           const parsed = classifyRobotResult(rec.status, rec.keterangan);
           if (parsed.status_nusuk === 'UNKNOWN') {
@@ -1127,8 +1132,9 @@ function createServerApp(dbManager, options = {}) {
       const stats = { totalRows: records.length, editPaspor: 0, tolakPaspor: 0, tolakVerifikasi: 0, notFound: 0 };
 
       for (const rec of records) {
-        const porsi = sanitizeNomorPorsi(rec.nomor_porsi);
+        let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
         if (!porsi) continue;
+        if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
 
         const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
         if (!existing) {

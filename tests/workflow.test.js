@@ -97,6 +97,8 @@ async function runTests() {
     const wsConv = wbConv.getWorksheet('Pra-Robot');
     assert.strictEqual(wsConv.getCell('C2').value, '0100849199', 'Kode Porsi 9 digit wajib jadi "0" + noporsi (10 digit teks)');
     assert.strictEqual(wsConv.getCell('E2').value, 'X9988776', 'Nomor Paspor tidak boleh tertimpa kolom Paspor ("ADA")');
+    assert.strictEqual(wsConv.getCell('G1').value, 'Provinsi', 'Excel Pra-Robot wajib memiliki kolom Provinsi di kolom G');
+    assert.strictEqual(wsConv.getCell('G2').value, 'ACEH', 'Provinsi di Excel Pra-Robot harus terisi ACEH');
 
     // Uji Excel 97-2003 (.xls BIFF8) & HTML-table .xls khas tarikan SISKOHAT
     const xlsBiffPath = path.join(tmpRoot, 'SISKOHAT_LEGACY_97_2003.xls');
@@ -162,14 +164,15 @@ async function runTests() {
     assert.strictEqual(batchRes.total_keluar, 5);
     console.log('   OK: BATCH-001 dibuat dan dikunci (5 data JAWA BARAT - KAB. BEKASI).');
 
-    console.log('3. Menguji Pasca-Robot Import & Rekonsiliasi Data Hilang (4 dari 5 baris kembali)...');
+    console.log('3. Menguji Pasca-Robot Import & Rekonsiliasi Data Hilang (termasuk hasil robot di kolom S & T tanpa header)...');
     const hasilRobot1 = path.join(tmpRoot, 'HASIL_BATCH-001_PC1.xlsx');
     await createSampleExcel(
       hasilRobot1,
       ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
       [
-        [1, 'JKS-01', '1000849101', 'ABDUL RAHMAN', 'X1029384', 'KAB. BEKASI', 'PASPOR VALID', 'Terbaca di percobaan 1 (JPEG 640x460) - 11 dtk'],
-        [2, 'JKS-01', '1000849102', 'SITI AMINAH', 'C8829102', 'KAB. BEKASI', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036 (3 percobaan: JPEG, PNG, PNG dioptimasi)'],
+        // Baris 1 & 2: simulasi robot menulis di kolom S & T (index 18 & 19) tanpa header, kolom G berisi spasi " "!
+        [1, 'JKS-01', '1000849101', 'ABDUL RAHMAN', 'X1029384', 'KAB. BEKASI', ' ', '', '', '', '', '', '', '', '', '', '', '', 'PASPOR VALID', 'Terbaca di percobaan 1 (JPEG 640x460) - 11 dtk'],
+        [2, 'JKS-01', '1000849102', 'SITI AMINAH', 'C8829102', 'KAB. BEKASI', ' ', '', '', '', '', '', '', '', '', '', '', '', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036 (3 percobaan: JPEG, PNG, PNG dioptimasi)'],
         [3, 'JKS-01', '1000849103', 'HENDRA WIJAYA', 'C9910284', 'KAB. BEKASI', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01000075 (3 percobaan: JPEG, PNG, PNG dioptimasi)'],
         [4, 'JKS-01', '1000849104', 'SLAMET RIYADI', 'E7120491', 'KAB. BEKASI', 'GAGAL CEK', "Halaman upload paspor tidak siap: Halaman 'Data entry method' tidak muncul"]
         // 1000849105 sengaja hilang (simulasi robot crash di tengah jalan!)

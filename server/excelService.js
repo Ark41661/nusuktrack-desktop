@@ -115,6 +115,50 @@ async function readExcelFile(filePath, isCsv = false) {
     throw new Error('Kolom "Kode Porsi" atau "Nomor Porsi" tidak ditemukan pada file Excel.');
   }
 
+const ROBOT_STATUS_PATTERN = /(PASPOR\s+VALID|PASPOR\s+TIDAK\s+VALID|TERIMA\s+NUSUK|TOLAK\s+NUSUK|GAGAL\s+CEK|TOLAK\s+VERIFIKASI)/i;
+const ROBOT_KET_PATTERN = /(Terbaca di percobaan|SCAN ULANG|Error Number|Halaman upload paspor|Upload file gagal|pasfoto|1 suku kata|biovisa)/i;
+
+function extractRobotStatusFallback(rowArr, colMap) {
+  let status = colMap.status !== undefined ? rawCellToString(rowArr[colMap.status]) : '';
+  let keterangan = colMap.keterangan !== undefined ? rawCellToString(rowArr[colMap.keterangan]) : '';
+
+  // Jika kolom status/keterangan di posisi header kosong atau tidak memuat status robot,
+  // pindai kolom lain di baris ini (misal robot menulis di kolom S & T tanpa header).
+  const hasKnownStatus = ROBOT_STATUS_PATTERN.test(status);
+  if (!hasKnownStatus) {
+    const reservedCols = new Set(
+      [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas].filter(
+        (v) => v !== undefined
+      )
+    );
+    for (let c = 0; c < rowArr.length; c++) {
+      if (reservedCols.has(c)) continue;
+      const cellVal = rawCellToString(rowArr[c]);
+      if (!cellVal) continue;
+      if (ROBOT_STATUS_PATTERN.test(cellVal)) {
+        status = cellVal;
+        // Ambil kolom sebelahnya (c + 1) sebagai keterangan jika terisi
+        const nextVal = c + 1 < rowArr.length ? rawCellToString(rowArr[c + 1]) : '';
+        if (nextVal) keterangan = nextVal;
+        break;
+      }
+    }
+    // Jika status masih kosong tapi ada kolom keterangan pola robot, tangkap juga
+    if (!status && !keterangan) {
+      for (let c = 0; c < rowArr.length; c++) {
+        if (reservedCols.has(c)) continue;
+        const cellVal = rawCellToString(rowArr[c]);
+        if (cellVal && ROBOT_KET_PATTERN.test(cellVal)) {
+          keterangan = cellVal;
+          break;
+        }
+      }
+    }
+  }
+
+  return { status, keterangan };
+}
+
   const records = [];
   for (let r = headerRowIdx + 1; r < matrix.length; r++) {
     const rowArr = matrix[r] || [];
@@ -130,6 +174,8 @@ async function readExcelFile(filePath, isCsv = false) {
     // Lewati baris kosong total
     if (!porsi && !nama && !paspor) continue;
 
+    const { status, keterangan } = extractRobotStatusFallback(rowArr, colMap);
+
     records.push({
       rowIndex: r + 1,
       kloter: getVal('kloter'),
@@ -139,8 +185,8 @@ async function readExcelFile(filePath, isCsv = false) {
       kabupaten: getVal('kabupaten'),
       provinsi: getVal('provinsi'),
       petugas: getVal('petugas'),
-      status: getVal('status'),
-      keterangan: getVal('keterangan')
+      status,
+      keterangan
     });
   }
 
@@ -148,7 +194,7 @@ async function readExcelFile(filePath, isCsv = false) {
 }
 
 /**
- * 1. Export Excel Paket Pra-Robot (Format persis gambar 1 user)
+ * 1. Export Excel Paket Pra-Robot (Kolom A-F tetap persis untuk robot + Provinsi)
  */
 async function buildPraRobotWorkbook(rows) {
   const wb = new ExcelJS.Workbook();
@@ -161,6 +207,7 @@ async function buildPraRobotWorkbook(rows) {
     { header: 'Nama', key: 'nama', width: 32 },
     { header: 'Nomor Paspor', key: 'nomor_paspor', width: 16 },
     { header: 'Kabupaten', key: 'kabupaten', width: 24 },
+    { header: 'Provinsi', key: 'provinsi_label', width: 22 },
     { header: 'status', key: 'status', width: 20 },
     { header: 'keterangan', key: 'keterangan', width: 42 }
   ];
@@ -177,6 +224,7 @@ async function buildPraRobotWorkbook(rows) {
       nama: r.nama || '',
       nomor_paspor: r.nomor_paspor || '',
       kabupaten: r.kabupaten || '',
+      provinsi_label: r.provinsi_label || '',
       status: '',
       keterangan: ''
     });
