@@ -170,7 +170,9 @@ function classifyPerbaikanStatus(rawStatus, rawKeterangan = '') {
   if (
     combined.includes('TOLAK VERIFIKASI') ||
     combined.includes('PASFOTO') ||
+    combined.includes('PAS FOTO') ||
     combined.includes('1 SUKU KATA') ||
+    combined.includes('SATU SUKU KATA') ||
     combined.includes('ENDORS') ||
     combined.includes('BIOVISA')
   ) {
@@ -178,9 +180,13 @@ function classifyPerbaikanStatus(rawStatus, rawKeterangan = '') {
   }
   if (
     combined.includes('TOLAK PASPOR') ||
+    combined.includes('TOLAK (') ||
+    combined.includes('TOLAK') ||
+    combined.includes('HOLO') ||
     combined.includes('UPLOAD ULANG') ||
     combined.includes('KANWIL') ||
-    combined.includes('TIDAK BISA DIPERBAIKI')
+    combined.includes('TIDAK BISA DIPERBAIKI') ||
+    combined.includes('BEDA DATA')
   ) {
     return 'TOLAK_PASPOR';
   }

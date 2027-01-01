@@ -119,15 +119,18 @@ const ROBOT_STATUS_PATTERN = /(PASPOR\s+VALID|PASPOR\s+TIDAK\s+VALID|TERIMA\s+NU
 const ROBOT_KET_PATTERN = /(Terbaca di percobaan|SCAN ULANG|Error Number|Halaman upload paspor|Upload file gagal|pasfoto|1 suku kata|biovisa)/i;
 
 function extractRobotStatusFallback(rowArr, colMap) {
-  let status = colMap.status !== undefined ? rawCellToString(rowArr[colMap.status]) : '';
-  let keterangan = colMap.keterangan !== undefined ? rawCellToString(rowArr[colMap.keterangan]) : '';
+  const headerStatus = colMap.status !== undefined ? rawCellToString(rowArr[colMap.status]) : '';
+  const headerKeterangan = colMap.keterangan !== undefined ? rawCellToString(rowArr[colMap.keterangan]) : '';
+  let status = headerStatus;
+  let keterangan = headerKeterangan;
 
-  // Jika kolom status/keterangan di posisi header kosong atau tidak memuat status robot,
+  // Jika kolom status di posisi header kosong atau tidak memuat status robot,
   // pindai kolom lain di baris ini (misal robot menulis di kolom S & T tanpa header).
+  // Penting: jangan timpa headerKeterangan jika sudah terisi (misal 'Edit' / 'Upload ulang paspor' di file perbaikan).
   const hasKnownStatus = ROBOT_STATUS_PATTERN.test(status);
   if (!hasKnownStatus) {
     const reservedCols = new Set(
-      [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas].filter(
+      [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas, colMap.status, colMap.keterangan].filter(
         (v) => v !== undefined
       )
     );
@@ -137,13 +140,11 @@ function extractRobotStatusFallback(rowArr, colMap) {
       if (!cellVal) continue;
       if (ROBOT_STATUS_PATTERN.test(cellVal)) {
         status = cellVal;
-        // Ambil kolom sebelahnya (c + 1) sebagai keterangan jika terisi
         const nextVal = c + 1 < rowArr.length ? rawCellToString(rowArr[c + 1]) : '';
-        if (nextVal) keterangan = nextVal;
+        if (nextVal && !headerKeterangan) keterangan = nextVal;
         break;
       }
     }
-    // Jika status masih kosong tapi ada kolom keterangan pola robot, tangkap juga
     if (!status && !keterangan) {
       for (let c = 0; c < rowArr.length; c++) {
         if (reservedCols.has(c)) continue;
@@ -156,7 +157,7 @@ function extractRobotStatusFallback(rowArr, colMap) {
     }
   }
 
-  return { status, keterangan };
+  return { status, keterangan, headerStatus, headerKeterangan };
 }
 
   const records = [];
@@ -174,7 +175,7 @@ function extractRobotStatusFallback(rowArr, colMap) {
     // Lewati baris kosong total
     if (!porsi && !nama && !paspor) continue;
 
-    const { status, keterangan } = extractRobotStatusFallback(rowArr, colMap);
+    const { status, keterangan, headerStatus, headerKeterangan } = extractRobotStatusFallback(rowArr, colMap);
 
     records.push({
       rowIndex: r + 1,
@@ -186,7 +187,9 @@ function extractRobotStatusFallback(rowArr, colMap) {
       provinsi: getVal('provinsi'),
       petugas: getVal('petugas'),
       status,
-      keterangan
+      keterangan,
+      header_status: headerStatus,
+      header_keterangan: headerKeterangan
     });
   }
 

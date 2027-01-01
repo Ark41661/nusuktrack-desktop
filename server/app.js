@@ -61,6 +61,45 @@ function formatPerbaikanLabel(code) {
   return 'Belum Dibagi';
 }
 
+function normalizePetugasName(name) {
+  const clean = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  return clean
+    .split(' ')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+function resolveWilayahSmart(rec, existing = null, fallbackProvCode = null) {
+  let provObj = resolveProvinceFromName(rec.provinsi);
+  let kabupaten = String(rec.kabupaten || '').trim();
+
+  // Jika kolom Provinsi ternyata diisi nama Kabupaten/Kota (misal "JAKARTA UTARA"),
+  // petakan provinsinya dari nama tersebut dan jadikan sebagai Kabupaten bila kabupaten kosong.
+  if (!provObj && rec.provinsi) {
+    const inferredFromProvCol = resolveProvinceFromKabupaten(rec.provinsi);
+    if (inferredFromProvCol) {
+      provObj = inferredFromProvCol;
+      if (!kabupaten) kabupaten = String(rec.provinsi).trim();
+    }
+  }
+
+  if (!provObj && kabupaten) {
+    provObj = resolveProvinceFromKabupaten(kabupaten, fallbackProvCode);
+  }
+  if (!provObj && existing && existing.provinsi_code) {
+    provObj = getProvinceByCode(existing.provinsi_code);
+  }
+  if (!provObj && fallbackProvCode) {
+    provObj = getProvinceByCode(fallbackProvCode);
+  }
+
+  return {
+    provObj,
+    kabupaten: kabupaten || (existing ? existing.kabupaten : '')
+  };
+}
+
 function createServerApp(dbManager, options = {}) {
   const app = express();
   const appVersion = options.appVersion || '1.0.0';
@@ -1129,50 +1168,110 @@ function createServerApp(dbManager, options = {}) {
       );
       const vaultId = dbManager.get('SELECT id FROM import_vault WHERE file_hash = ?', [effectiveHash]).id;
 
-      const stats = { totalRows: records.length, editPaspor: 0, tolakPaspor: 0, tolakVerifikasi: 0, notFound: 0 };
+      const stats = { totalRows: records.length, editPaspor: 0, tolakPaspor: 0, tolakVerifikasi: 0, newlyInserted: 0, skipped: 0 };
+      const petugasSet = new Set(JSON.parse(dbManager.getSetting('petugas_list', '[]')));
 
       for (const rec of records) {
         let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
         if (!porsi) continue;
         if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
 
-        const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
-        if (!existing) {
-          stats.notFound++;
+        // Gunakan header_status & header_keterangan asli (tidak terganggu sisa teks robot di kolom S/T)
+        const aksiStatus = rec.header_status !== undefined ? rec.header_status : rec.status;
+        const aksiKet = rec.header_keterangan !== undefined ? rec.header_keterangan : rec.keterangan;
+        const statusHasil = classifyPerbaikanStatus(aksiStatus, aksiKet);
+        if (statusHasil === 'PROSES_PERBAIKAN') {
+          stats.skipped++;
           continue;
         }
 
-        const statusHasil = classifyPerbaikanStatus(rec.status, rec.keterangan);
-        if (statusHasil === 'PROSES_PERBAIKAN') continue;
+        const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
+        const { provObj, kabupaten } = resolveWilayahSmart(rec, existing, null);
+        const rawPetugas = rec.petugas || (existing ? existing.assigned_petugas : '') || defaultPetugas;
+        const petugas = normalizePetugasName(rawPetugas) || 'Tim Perbaikan';
+        if (petugas && petugas !== 'Tim Perbaikan') petugasSet.add(petugas);
 
-        const petugas = rec.petugas || existing.assigned_petugas || defaultPetugas;
-        let nextNusuk = existing.status_nusuk;
-        if (statusHasil === 'TOLAK_VERIFIKASI' && autoSyncVerif && existing.is_locked_terima !== 1) {
+        const catatanHasil = aksiKet || aksiStatus || formatPerbaikanLabel(statusHasil);
+
+        let nextNusuk = existing ? existing.status_nusuk : 'TOLAK_NUSUK';
+        if (statusHasil === 'TOLAK_VERIFIKASI' && autoSyncVerif && (!existing || existing.is_locked_terima !== 1)) {
           nextNusuk = 'TOLAK_VERIFIKASI';
         }
 
-        dbManager.run(
-          `UPDATE master_jamaah SET
-            status_perbaikan = ?,
-            status_nusuk = ?,
-            assigned_petugas = ?,
-            perbaikan_date = ?,
-            last_keterangan = CASE WHEN ? != '' THEN ? ELSE last_keterangan END,
-            updated_at = ?
-           WHERE nomor_porsi = ?`,
-          [statusHasil, nextNusuk, petugas, tanggalKerja, rec.keterangan || '', rec.keterangan || '', now, porsi]
-        );
+        if (!existing) {
+          dbManager.run(
+            `INSERT INTO master_jamaah (
+              nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
+              status_nusuk, status_perbaikan, assigned_petugas, assigned_date, perbaikan_date,
+              last_keterangan, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              porsi,
+              rec.kloter || '',
+              rec.nama || '(Tanpa Nama)',
+              rec.nomor_paspor || '',
+              provObj ? provObj.code : 0,
+              provObj ? provObj.label : '',
+              kabupaten,
+              nextNusuk,
+              statusHasil,
+              petugas,
+              tanggalKerja,
+              tanggalKerja,
+              catatanHasil,
+              now,
+              now
+            ]
+          );
+          stats.newlyInserted++;
+        } else {
+          dbManager.run(
+            `UPDATE master_jamaah SET
+              kloter = COALESCE(NULLIF(?, ''), kloter),
+              nama = COALESCE(NULLIF(?, ''), nama),
+              nomor_paspor = COALESCE(NULLIF(?, ''), nomor_paspor),
+              provinsi_code = CASE WHEN ? > 0 THEN ? ELSE provinsi_code END,
+              provinsi_label = COALESCE(NULLIF(?, ''), provinsi_label),
+              kabupaten = COALESCE(NULLIF(?, ''), kabupaten),
+              status_perbaikan = ?,
+              status_nusuk = ?,
+              assigned_petugas = ?,
+              perbaikan_date = ?,
+              last_keterangan = CASE WHEN ? != '' THEN ? ELSE last_keterangan END,
+              updated_at = ?
+             WHERE nomor_porsi = ?`,
+            [
+              rec.kloter || '',
+              rec.nama || '',
+              rec.nomor_paspor || '',
+              provObj ? provObj.code : 0,
+              provObj ? provObj.code : 0,
+              provObj ? provObj.label : '',
+              kabupaten,
+              statusHasil,
+              nextNusuk,
+              petugas,
+              tanggalKerja,
+              catatanHasil,
+              catatanHasil,
+              now,
+              porsi
+            ]
+          );
+        }
 
+        // Hindari log harian ganda jika file yang sama di-import ulang pada tanggal yang sama
+        dbManager.run('DELETE FROM perbaikan_logs WHERE nomor_porsi = ? AND tanggal_kerja = ?', [porsi, tanggalKerja]);
         dbManager.run(
           `INSERT INTO perbaikan_logs (nomor_porsi, petugas, provinsi_code, provinsi_label, kabupaten, status_hasil, keterangan, tanggal_kerja, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [porsi, petugas, existing.provinsi_code, existing.provinsi_label, existing.kabupaten, statusHasil, rec.keterangan || '', tanggalKerja, now]
+          [porsi, petugas, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, statusHasil, catatanHasil, tanggalKerja, now]
         );
 
         dbManager.run(
           `INSERT INTO status_history (nomor_porsi, jalur, status_lama, status_baru, sumber, keterangan, aktor, vault_id, created_at)
            VALUES (?, 'PERBAIKAN', ?, ?, 'IMPORT_PERBAIKAN', ?, ?, ?, ?)`,
-          [porsi, existing.status_perbaikan, statusHasil, rec.keterangan || formatPerbaikanLabel(statusHasil), petugas, vaultId, now]
+          [porsi, existing ? existing.status_perbaikan : '', statusHasil, catatanHasil, petugas, vaultId, now]
         );
 
         if (statusHasil === 'EDIT_PASPOR') stats.editPaspor++;
@@ -1180,9 +1279,10 @@ function createServerApp(dbManager, options = {}) {
         else if (statusHasil === 'TOLAK_VERIFIKASI') stats.tolakVerifikasi++;
       }
 
+      dbManager.setSetting('petugas_list', JSON.stringify(Array.from(petugasSet)));
       dbManager.run(
-        `UPDATE import_vault SET updated_rows = ?, skipped_rows = ? WHERE id = ?`,
-        [stats.editPaspor + stats.tolakPaspor + stats.tolakVerifikasi, stats.notFound, vaultId]
+        `UPDATE import_vault SET inserted_rows = ?, updated_rows = ?, skipped_rows = ? WHERE id = ?`,
+        [stats.newlyInserted, stats.editPaspor + stats.tolakPaspor + stats.tolakVerifikasi, stats.skipped, vaultId]
       );
       dbManager.save();
 

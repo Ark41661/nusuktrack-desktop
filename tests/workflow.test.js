@@ -209,14 +209,14 @@ async function runTests() {
     assert.strictEqual(assignRes.status, 200);
     assert.strictEqual(assignRes.headers.get('x-assigned-count'), '2');
 
-    // Import hasil kerja petugas
+    // Import hasil kerja petugas (termasuk format Gorontalo: kolom KETERANGAN + sisa teks robot di kolom S/T & jamaah baru belum di master)
     const hasilPerbaikan = path.join(tmpRoot, 'HASIL_BUDI.xlsx');
     await createSampleExcel(
       hasilPerbaikan,
       ['no urut', 'Nomor Porsi', 'Nama', 'Nomor Paspor', 'Petugas', 'Provinsi', 'Kabupaten', 'status', 'keterangan'],
       [
         [1, '1000849102', 'SITI AMINAH', 'C8829102', 'Budi Santoso', 'JAWA BARAT', 'KAB. BEKASI', 'EDIT PASPOR', 'Sudah di-crop & tajamkan'],
-        [2, '1000849103', 'HENDRA WIJAYA', 'C9910284', 'Budi Santoso', 'JAWA BARAT', 'KAB. BEKASI', 'TOLAK PASPOR', 'Blur parah, minta Kanwil upload ulang']
+        [2, '1000849103', 'HENDRA WIJAYA', 'C9910284', 'Budi Santoso', 'JAWA BARAT', 'KAB. BEKASI', 'Tolak (holo)', 'Blur parah, minta Kanwil upload ulang']
       ]
     );
     const impPerb = await postMultipart(baseUrl, '/api/perbaikan/import-hasil', 'file', hasilPerbaikan, {
@@ -225,6 +225,24 @@ async function runTests() {
     assert.strictEqual(impPerb.status, 200);
     assert.strictEqual(impPerb.data.stats.editPaspor, 1);
     assert.strictEqual(impPerb.data.stats.tolakPaspor, 1);
+
+    // Uji format Gorontalo (KETERANGAN = Edit / Upload ulang paspor, ada sisa teks robot di kolom S/T, dan jamaah baru belum di master)
+    const hasilGorontalo = path.join(tmpRoot, 'HASIL_GORONTALO.xlsx');
+    await createSampleExcel(
+      hasilGorontalo,
+      ['NO', 'KLOTER', 'Nomor porsi', 'Nama', 'Nomor Paspor', 'PROVINSI', 'PETUGAS', 'KETERANGAN', '', '', '', '', '', '', '', '', '', '', 'X', ''],
+      [
+        [1, '', '3500678841', 'NURAIN', 'X9811545', 'GORONTALO', 'dewa', 'Edit', '', '', '', '', '', '', '', '', '', '', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036'],
+        [2, '', '3500687885', 'JUNUS', 'Y1581273', 'JAKARTA UTARA', 'wulan', 'Upload ulang paspor', '', '', '', '', '', '', '', '', '', '', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036']
+      ]
+    );
+    const impGor = await postMultipart(baseUrl, '/api/perbaikan/import-hasil', 'file', hasilGorontalo, {
+      tanggal: new Date().toISOString().slice(0, 10)
+    });
+    assert.strictEqual(impGor.status, 200);
+    assert.strictEqual(impGor.data.stats.editPaspor, 1, 'Format Gorontalo Edit harus terbaca meski ada sisa teks robot di kolom S/T');
+    assert.strictEqual(impGor.data.stats.tolakPaspor, 1, 'Upload ulang paspor harus terbaca sebagai TOLAK_PASPOR');
+    assert.strictEqual(impGor.data.stats.newlyInserted, 2, 'Jamaah baru dari file perbaikan harus auto-upsert ke master');
 
     // Simulasikan cek ulang robot untuk 1000849102 (hasil EDIT PASPOR) -> berhasil PASPOR VALID!
     const hasilCekUlang = path.join(tmpRoot, 'HASIL_CEK_ULANG_EDIT.xlsx');
