@@ -1,0 +1,80 @@
+{
+  "name": "nusuktrack-desktop",
+  "productName": "NusukTrack Desktop",
+  "version": "1.0.0",
+  "description": "Aplikasi Desktop Pra-Robot, Pasca-Robot, Tim Perbaikan Paspor & Rekapitulasi Trial Nusuk 34 Provinsi",
+  "author": "Ark41661 <daffagans203@gmail.com>",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev:vite": "vite",
+    "dev:server": "node server/standalone.js",
+    "build:ui": "vite build",
+    "start": "electron .",
+    "test": "node tests/workflow.test.js",
+    "dist:win": "npm run build:ui && electron-builder --win nsis --publish never",
+    "dist:win:publish": "npm run build:ui && electron-builder --win nsis --publish always"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "electron-updater": "^6.3.9",
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "lucide-react": "^0.469.0",
+    "multer": "^1.4.5-lts.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sql.js": "^1.12.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "vite": "^6.0.7"
+  },
+  "build": {
+    "appId": "id.ark41661.nusuktrack",
+    "productName": "NusukTrack Desktop",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server/**/*",
+      "package.json"
+    ],
+    "extraMetadata": {
+      "main": "electron/main.js"
+    },
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "NusukTrack Desktop"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Ark41661",
+        "repo": "nusuktrack-desktop",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

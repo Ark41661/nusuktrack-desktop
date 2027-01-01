@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+data/
+*.db
+*.db-journal
+*.zip
+.DS_Store
+Thumbs.db

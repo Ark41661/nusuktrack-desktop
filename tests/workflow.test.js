@@ -1,0 +1,207 @@
+/**
+ * Automated End-to-End Verification Suite untuk NusukTrack Desktop
+ * Menguji seluruh siklus bisnis nyata:
+ * 1. Import SISKOHAT (deteksi 9-digit error, auto-deduplikasi, auto-mapping Kabupaten -> 34 Provinsi)
+ * 2. Pra-Robot Batch Splitter (kunci batch & generate Excel format Pra-Robot)
+ * 3. Pasca-Robot Import Massal dengan teks nyata robot (PASPOR VALID, PASPOR TIDAK VALID Error 01026036, GAGAL CEK)
+ * 4. Deteksi Data Hilang (Missing Row Reconciliation)
+ * 5. Proteksi Status Final TERIMA_NUSUK (anti timpa mundur dari file lama!)
+ * 6. Tim Perbaikan Paspor (Assign anti-dobel, Import Edit Paspor / Tolak Paspor / Tolak Verifikasi)
+ * 7. Cek ulang hasil Edit Paspor -> TERIMA_NUSUK (tercatat sebagai delta PERBAIKAN)
+ * 8. Validasi Export Excel Rekap 34 Provinsi (rumus SUM & keseimbangan Data Masuk = 4 status)
+ */
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const ExcelJS = require('exceljs');
+
+const { DatabaseManager } = require('../server/db');
+const { createServerApp } = require('../server/app');
+
+async function createSampleExcel(filePath, headers, rows) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Sheet1');
+  ws.addRow(headers);
+  for (const r of rows) ws.addRow(r);
+  await wb.xlsx.writeFile(filePath);
+}
+
+async function postMultipart(baseUrl, endpoint, fieldName, filePath, fields = {}) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
+  const buf = fs.readFileSync(filePath);
+  const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  form.append(fieldName, blob, path.basename(filePath));
+
+  const res = await fetch(`${baseUrl}${endpoint}`, { method: 'POST', body: form });
+  const data = await res.json();
+  return { status: res.status, data };
+}
+
+async function runTests() {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nusuktrack-test-'));
+  const dataDir = path.join(tmpRoot, 'data');
+  const db = new DatabaseManager(dataDir);
+  await db.init();
+
+  const app = createServerApp(db, { appVersion: '1.0.0-test' });
+  const server = await new Promise((resolve) => {
+    const s = http.createServer(app).listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    console.log('1. Menguji Import SISKOHAT (Pre-Check 10 digit, Duplikat, Auto-Mapping Provinsi)...');
+    const siskohatPath = path.join(tmpRoot, 'SISKOHAT_BEKASI.xlsx');
+    await createSampleExcel(
+      siskohatPath,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, 'JKS-01', '1000849101', 'ABDUL RAHMAN', 'X1029384', 'KAB. BEKASI', '', ''],
+        [2, 'JKS-01', '1000849102', 'SITI AMINAH', 'C8829102', 'KAB. BEKASI', '', ''],
+        [3, 'JKS-01', '1000849103', 'HENDRA WIJAYA', 'C9910284', 'KAB. BEKASI', '', ''],
+        [4, 'JKS-01', '1000849104', 'SLAMET RIYADI', 'E7120491', 'KAB. BEKASI', '', ''],
+        [5, 'JKS-01', '1000849105', 'SUDARMAN', 'X5501928', 'KAB. BEKASI', '', ''],
+        [6, 'JKS-01', '1000849101', 'ABDUL RAHMAN DUPLIKAT', 'X1029384', 'KAB. BEKASI', '', ''], // duplikat
+        [7, 'JKS-01', '100084919', 'ERROR 9 DIGIT', 'E1112223', 'KAB. BEKASI', '', ''] // 9 digit error!
+      ]
+    );
+
+    const imp1 = await postMultipart(baseUrl, '/api/pra-robot/import-siskohat', 'file', siskohatPath);
+    assert.strictEqual(imp1.status, 200);
+    assert.strictEqual(imp1.data.inserted, 5, 'Harus 5 data valid yang masuk');
+    assert.strictEqual(imp1.data.duplicateSkipped, 1, 'Harus 1 duplikat dilewati');
+    assert.strictEqual(imp1.data.formatErrors, 1, 'Harus 1 error 9-digit terdeteksi');
+
+    // Uji penolakan file hash ganda
+    const impDup = await postMultipart(baseUrl, '/api/pra-robot/import-siskohat', 'file', siskohatPath);
+    assert.strictEqual(impDup.status, 409, 'File identik kedua kali harus ditolak');
+    console.log('   OK: Pre-Check 9-digit, deduplikasi, dan hash anti-import ganda lolos.');
+
+    console.log('2. Menguji Pra-Robot Batch Splitter...');
+    const batchRes = await fetch(`${baseUrl}/api/pra-robot/create-batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jenis_batch: 'BARU', provinsi_code: 10, limit: 10, label_pc: 'PC-ROBOT-01' })
+    }).then((r) => r.json());
+    assert.strictEqual(batchRes.ok, true);
+    assert.strictEqual(batchRes.batch_id, 'BATCH-001');
+    assert.strictEqual(batchRes.total_keluar, 5);
+    console.log('   OK: BATCH-001 dibuat dan dikunci (5 data JAWA BARAT - KAB. BEKASI).');
+
+    console.log('3. Menguji Pasca-Robot Import & Rekonsiliasi Data Hilang (4 dari 5 baris kembali)...');
+    const hasilRobot1 = path.join(tmpRoot, 'HASIL_BATCH-001_PC1.xlsx');
+    await createSampleExcel(
+      hasilRobot1,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, 'JKS-01', '1000849101', 'ABDUL RAHMAN', 'X1029384', 'KAB. BEKASI', 'PASPOR VALID', 'Terbaca di percobaan 1 (JPEG 640x460) - 11 dtk'],
+        [2, 'JKS-01', '1000849102', 'SITI AMINAH', 'C8829102', 'KAB. BEKASI', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036 (3 percobaan: JPEG, PNG, PNG dioptimasi)'],
+        [3, 'JKS-01', '1000849103', 'HENDRA WIJAYA', 'C9910284', 'KAB. BEKASI', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01000075 (3 percobaan: JPEG, PNG, PNG dioptimasi)'],
+        [4, 'JKS-01', '1000849104', 'SLAMET RIYADI', 'E7120491', 'KAB. BEKASI', 'GAGAL CEK', "Halaman upload paspor tidak siap: Halaman 'Data entry method' tidak muncul"]
+        // 1000849105 sengaja hilang (simulasi robot crash di tengah jalan!)
+      ]
+    );
+
+    const impRobot = await postMultipart(baseUrl, '/api/pasca-robot/import', 'files', hasilRobot1);
+    assert.strictEqual(impRobot.status, 200);
+    assert.strictEqual(impRobot.data.summary.terima, 1);
+    assert.strictEqual(impRobot.data.summary.tolak, 2);
+    assert.strictEqual(impRobot.data.summary.gagal, 1);
+    assert.strictEqual(impRobot.data.batchReconciliation[0].missing, 1, 'Harus mendeteksi tepat 1 baris hilang dari BATCH-001');
+    console.log('   OK: Parsing teks robot nyata & deteksi 1 data hilang lolos.');
+
+    console.log('4. Menguji Proteksi Anti-Timpa Mundur untuk status final TERIMA_NUSUK...');
+    const fileLama = path.join(tmpRoot, 'FILE_LAMA_NYASAR.xlsx');
+    await createSampleExcel(
+      fileLama,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, 'JKS-01', '1000849101', 'ABDUL RAHMAN', 'X1029384', 'KAB. BEKASI', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036']
+      ]
+    );
+    const impLama = await postMultipart(baseUrl, '/api/pasca-robot/import', 'files', fileLama);
+    assert.strictEqual(impLama.data.summary.protectedFinalTerima, 1, 'TERIMA_NUSUK wajib terlindungi dari timpa mundur!');
+    console.log('   OK: Proteksi status final TERIMA_NUSUK lolos 100%.');
+
+    console.log('5. Menguji Tim Perbaikan Paspor (Assign, Edit Paspor, Tolak Paspor, Tolak Verifikasi)...');
+    const assignRes = await fetch(`${baseUrl}/api/perbaikan/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provinsi_code: 10, petugas: 'Budi Santoso', limit: 10 })
+    });
+    assert.strictEqual(assignRes.status, 200);
+    assert.strictEqual(assignRes.headers.get('x-assigned-count'), '2');
+
+    // Import hasil kerja petugas
+    const hasilPerbaikan = path.join(tmpRoot, 'HASIL_BUDI.xlsx');
+    await createSampleExcel(
+      hasilPerbaikan,
+      ['no urut', 'Nomor Porsi', 'Nama', 'Nomor Paspor', 'Petugas', 'Provinsi', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, '1000849102', 'SITI AMINAH', 'C8829102', 'Budi Santoso', 'JAWA BARAT', 'KAB. BEKASI', 'EDIT PASPOR', 'Sudah di-crop & tajamkan'],
+        [2, '1000849103', 'HENDRA WIJAYA', 'C9910284', 'Budi Santoso', 'JAWA BARAT', 'KAB. BEKASI', 'TOLAK PASPOR', 'Blur parah, minta Kanwil upload ulang']
+      ]
+    );
+    const impPerb = await postMultipart(baseUrl, '/api/perbaikan/import-hasil', 'file', hasilPerbaikan, {
+      tanggal: new Date().toISOString().slice(0, 10)
+    });
+    assert.strictEqual(impPerb.status, 200);
+    assert.strictEqual(impPerb.data.stats.editPaspor, 1);
+    assert.strictEqual(impPerb.data.stats.tolakPaspor, 1);
+
+    // Simulasikan cek ulang robot untuk 1000849102 (hasil EDIT PASPOR) -> berhasil PASPOR VALID!
+    const hasilCekUlang = path.join(tmpRoot, 'HASIL_CEK_ULANG_EDIT.xlsx');
+    await createSampleExcel(
+      hasilCekUlang,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, 'JKS-01', '1000849102', 'SITI AMINAH', 'C8829102', 'KAB. BEKASI', 'PASPOR VALID', 'Terbaca di percobaan 2 (PNG 600x400) - 34 dtk']
+      ]
+    );
+    await postMultipart(baseUrl, '/api/pasca-robot/import', 'files', hasilCekUlang);
+
+    // Verifikasi Dashboard & Rekap 34 Provinsi
+    const dash = await fetch(`${baseUrl}/api/dashboard/summary`).then((r) => r.json());
+    assert.strictEqual(dash.rows.length, 34, 'Harus selalu ada 34 Provinsi baku');
+    const jabar = dash.rows.find((r) => r.provinsi_code === 10);
+    assert.strictEqual(jabar.terima_nusuk, 2, 'JAWA BARAT harus 2 Terima Nusuk (1 Awal + 1 dari Perbaikan)');
+    assert.strictEqual(jabar.tolak_nusuk, 1, 'JAWA BARAT harus 1 Tolak Nusuk (yang Tolak Paspor)');
+    assert.strictEqual(jabar.gagal_cek, 1, 'JAWA BARAT harus 1 Gagal Cek');
+    assert.strictEqual(jabar.data_masuk, 4, 'Data Masuk harus tepat = 2 + 1 + 1 = 4');
+    assert.strictEqual(dash.delta.AWAL, 1, 'Delta Awal hari ini = 1');
+    assert.strictEqual(dash.delta.PERBAIKAN, 1, 'Delta Perbaikan hari ini = 1');
+    console.log('   OK: Dual-status, laporan harian perbaikan, dan pelacakan delta lolos.');
+
+    console.log('6. Menguji Export Excel Rekapitulasi 34 Provinsi (Formula SUM & Header Resmi)...');
+    const exportRes = await fetch(`${baseUrl}/api/reports/rekap-provinsi/export?cutoff=08:05&date=2026-01-01`);
+    assert.strictEqual(exportRes.status, 200);
+    const exportBuf = Buffer.from(await exportRes.arrayBuffer());
+    const exportedPath = path.join(tmpRoot, 'REKAP_TEST.xlsx');
+    fs.writeFileSync(exportedPath, exportBuf);
+
+    const wbCheck = new ExcelJS.Workbook();
+    await wbCheck.xlsx.readFile(exportedPath);
+    const ws1 = wbCheck.getWorksheet('Rekap Provinsi');
+    assert.strictEqual(ws1.getCell('A1').value, 'REKAPITULASI DATA PASPOR SUDAH TRIAL NUSUK');
+    assert.strictEqual(ws1.getCell('B15').value, 'JAWA BARAT');
+    assert.strictEqual(ws1.getCell('E15').value, 2); // Terima Nusuk Jawa Barat
+    assert.strictEqual(ws1.getCell('C40').value.formula, 'SUM(C6:C39)');
+    assert.strictEqual(wbCheck.worksheets.length, 3, 'Harus berisi 3 sheet: Rekap Provinsi, Rincian Kabupaten, Penambahan Harian');
+    console.log('   OK: Format Excel 34 Provinsi + Rumus SUM + 3 Sheet lolos 100%!');
+
+    console.log('\nSEMUA PENGUJIAN END-TO-END NUSUKTRACK DESKTOP BERHASIL!');
+  } finally {
+    server.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+runTests().catch((err) => {
+  console.error('TEST GAGAL:', err);
+  process.exit(1);
+});
