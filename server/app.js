@@ -369,7 +369,7 @@ function createServerApp(dbManager, options = {}) {
       }
 
       const wb = await buildPraRobotWorkbook(rows);
-      const baseName = vault.original_filename.replace(/\.(xlsx|csv)$/i, '');
+      const baseName = vault.original_filename.replace(/\.(xlsx|xls|csv)$/i, '');
       const fname = `PRA_ROBOT_${baseName}_${rows.length}data.xlsx`;
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);

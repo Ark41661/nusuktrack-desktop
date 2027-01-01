@@ -157,14 +157,14 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
           <label className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer transition bg-slate-50/50">
             <Upload className="w-7 h-7 text-emerald-600 mx-auto mb-2" />
             <div className="text-sm font-semibold text-slate-800">
-              {uploading ? 'Sedang konversi, auto-fix 9 digit & menyimpan...' : 'Pilih File Excel Mentah SISKOHAT (.xlsx / .csv)'}
+              {uploading ? 'Sedang konversi, auto-fix 9 digit & menyimpan...' : 'Pilih File Excel Mentah SISKOHAT (.xlsx / .xls 97-2003 / .csv)'}
             </div>
             <div className="text-xs text-slate-500 mt-1">
               Otomatis membaca format 25 kolom SISKOHAT (Kode Porsi, Nama, Nomor Paspor, Propinsi, Kabupaten) &amp; menambah &quot;0&quot; jika 9 digit
             </div>
             <input
               type="file"
-              accept=".xlsx,.csv"
+              accept=".xlsx,.xls,.csv"
               disabled={uploading}
               onChange={(e) => {
                 handleImportSiskohat(e.target.files?.[0]);

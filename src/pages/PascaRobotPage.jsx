@@ -119,7 +119,7 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
         <label className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer transition bg-slate-50/50">
           <UploadCloud className="w-8 h-8 text-emerald-600 mx-auto mb-2" />
           <div className="text-sm font-semibold text-slate-800">
-            {uploading ? 'Sedang memproses & merekonsiliasi file hasil robot...' : 'Pilih 1 atau Banyak File Excel Hasil Robot (.xlsx / .csv)'}
+            {uploading ? 'Sedang memproses & merekonsiliasi file hasil robot...' : 'Pilih 1 atau Banyak File Excel Hasil Robot (.xlsx / .xls 97-2003 / .csv)'}
           </div>
           <div className="text-xs text-slate-500 mt-1">
             Semua file asli otomatis disalin ke Brankas Arsip (File Vault) &amp; dilindungi dari import ganda (Hash SHA-256)
@@ -127,7 +127,7 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
           <input
             type="file"
             multiple
-            accept=".xlsx,.csv"
+            accept=".xlsx,.xls,.csv"
             disabled={uploading}
             onChange={(e) => {
               handleMultiImport(e.target.files);

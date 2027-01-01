@@ -142,7 +142,7 @@ export default function PerbaikanPage({ provinces, refreshTick, showToast, onDat
             {importing ? 'Mengimport...' : 'Import Hasil Petugas'}
             <input
               type="file"
-              accept=".xlsx,.csv"
+              accept=".xlsx,.xls,.csv"
               disabled={importing}
               onChange={(e) => {
                 handleImportHasilPetugas(e.target.files?.[0]);

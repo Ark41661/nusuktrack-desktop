@@ -9,6 +9,7 @@
  */
 
 const ExcelJS = require('exceljs');
+const XLSX = require('xlsx');
 const { detectColumnMap } = require('./parser');
 
 const HARI_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
@@ -42,33 +43,66 @@ function cellToString(val) {
   return String(val).trim();
 }
 
+function rawCellToString(val) {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  if (typeof val === 'number') {
+    if (Number.isFinite(val)) return String(val);
+    return '';
+  }
+  return String(val).trim();
+}
+
 /**
- * Membaca file Excel (.xlsx) atau CSV menjadi array of object terstandar.
+ * Membaca file Excel (.xlsx, .xls 97-2003 BIFF, HTML-table .xls khas SISKOHAT, XML .xls, .csv)
+ * menggunakan SheetJS (XLSX) yang mendeteksi format dari isi biner/teks secara otomatis.
  */
 async function readExcelFile(filePath, isCsv = false) {
-  const workbook = new ExcelJS.Workbook();
-  if (isCsv || filePath.toLowerCase().endsWith('.csv')) {
-    await workbook.csv.readFile(filePath);
-  } else {
-    await workbook.xlsx.readFile(filePath);
+  let matrix = [];
+
+  try {
+    const wb = XLSX.readFile(filePath, {
+      raw: true,
+      cellDates: true,
+      codepage: 65001
+    });
+    const firstSheetName = wb.SheetNames[0];
+    if (!firstSheetName) {
+      throw new Error('File Excel tidak memiliki worksheet.');
+    }
+    const ws = wb.Sheets[firstSheetName];
+    matrix = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+  } catch (xlsxErr) {
+    // Fallback ke ExcelJS jika diperlukan
+    const workbook = new ExcelJS.Workbook();
+    if (isCsv || filePath.toLowerCase().endsWith('.csv')) {
+      await workbook.csv.readFile(filePath);
+    } else {
+      await workbook.xlsx.readFile(filePath);
+    }
+    const sheet = workbook.worksheets[0];
+    if (!sheet) throw xlsxErr;
+    for (let r = 1; r <= sheet.rowCount; r++) {
+      const row = sheet.getRow(r);
+      const arr = [];
+      row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+        arr[colNumber - 1] = cellToString(cell.value);
+      });
+      matrix.push(arr);
+    }
   }
 
-  const sheet = workbook.worksheets[0];
-  if (!sheet) {
-    throw new Error('File Excel tidak memiliki worksheet.');
+  if (!matrix || matrix.length === 0) {
+    throw new Error('File Excel kosong atau tidak terbaca.');
   }
 
-  let headerRowIdx = 1;
+  let headerRowIdx = 0;
   let colMap = {};
 
-  // Cari baris header (cek hingga 10 baris pertama)
-  const maxScan = Math.min(sheet.rowCount, 10);
-  for (let r = 1; r <= maxScan; r++) {
-    const row = sheet.getRow(r);
-    const headers = [];
-    row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      headers[colNumber - 1] = cellToString(cell.value);
-    });
+  // Cari baris header (cek hingga 15 baris pertama untuk mengantisipasi judul di atas tabel SISKOHAT)
+  const maxScan = Math.min(matrix.length, 15);
+  for (let r = 0; r < maxScan; r++) {
+    const headers = (matrix[r] || []).map((v) => rawCellToString(v));
     const detected = detectColumnMap(headers);
     if (detected.nomor_porsi !== undefined || (detected.nama !== undefined && detected.nomor_paspor !== undefined)) {
       headerRowIdx = r;
@@ -82,11 +116,11 @@ async function readExcelFile(filePath, isCsv = false) {
   }
 
   const records = [];
-  for (let r = headerRowIdx + 1; r <= sheet.rowCount; r++) {
-    const row = sheet.getRow(r);
+  for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+    const rowArr = matrix[r] || [];
     const getVal = (field) => {
       if (colMap[field] === undefined) return '';
-      return cellToString(row.getCell(colMap[field] + 1).value);
+      return rawCellToString(rowArr[colMap[field]]);
     };
 
     const porsi = getVal('nomor_porsi');
@@ -97,7 +131,7 @@ async function readExcelFile(filePath, isCsv = false) {
     if (!porsi && !nama && !paspor) continue;
 
     records.push({
-      rowIndex: r,
+      rowIndex: r + 1,
       kloter: getVal('kloter'),
       nomor_porsi: porsi,
       nama,
@@ -110,7 +144,7 @@ async function readExcelFile(filePath, isCsv = false) {
     });
   }
 
-  return { records, colMap, headerRowIdx };
+  return { records, colMap, headerRowIdx: headerRowIdx + 1 };
 }
 
 /**

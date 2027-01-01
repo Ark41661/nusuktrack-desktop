@@ -17,6 +17,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const ExcelJS = require('exceljs');
+const XLSX = require('xlsx');
 
 const { DatabaseManager } = require('../server/db');
 const { createServerApp } = require('../server/app');
@@ -96,6 +97,32 @@ async function runTests() {
     const wsConv = wbConv.getWorksheet('Pra-Robot');
     assert.strictEqual(wsConv.getCell('C2').value, '0100849199', 'Kode Porsi 9 digit wajib jadi "0" + noporsi (10 digit teks)');
     assert.strictEqual(wsConv.getCell('E2').value, 'X9988776', 'Nomor Paspor tidak boleh tertimpa kolom Paspor ("ADA")');
+
+    // Uji Excel 97-2003 (.xls BIFF8) & HTML-table .xls khas tarikan SISKOHAT
+    const xlsBiffPath = path.join(tmpRoot, 'SISKOHAT_LEGACY_97_2003.xls');
+    const wsLegacy = XLSX.utils.aoa_to_sheet([
+      ['No', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Propinsi', 'Kabupaten', 'Paspor'],
+      [1, 900123456, 'BUDI EXCEL 97', 'E5566778', 'DKI JAKARTA', 'KOTA JAKARTA TIMUR', 'ADA']
+    ]);
+    const wbLegacy = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wbLegacy, wsLegacy, 'Sheet1');
+    XLSX.writeFile(wbLegacy, xlsBiffPath, { bookType: 'biff8' });
+
+    const impXls = await postMultipart(baseUrl, '/api/pra-robot/import-siskohat', 'file', xlsBiffPath);
+    assert.strictEqual(impXls.status, 200, 'File Excel 97-2003 (.xls BIFF8) harus terbaca');
+    assert.strictEqual(impXls.data.inserted, 1);
+    assert.strictEqual(impXls.data.autoFixed9Digit, 1, 'Kode Porsi 9 digit dari .xls (900123456) wajib otomatis jadi 0900123456');
+
+    const xlsHtmlPath = path.join(tmpRoot, 'SISKOHAT_HTML_TABLE.xls');
+    fs.writeFileSync(
+      xlsHtmlPath,
+      `<table><tr><th>No</th><th>Kode Porsi</th><th>Nama</th><th>Nomor Paspor</th><th>Propinsi</th><th>Kabupaten</th></tr>
+       <tr><td>1</td><td>900123457</td><td>SARI HTML XLS</td><td>E5566779</td><td>DKI JAKARTA</td><td>KOTA JAKARTA SELATAN</td></tr></table>`
+    );
+    const impHtmlXls = await postMultipart(baseUrl, '/api/pra-robot/import-siskohat', 'file', xlsHtmlPath);
+    assert.strictEqual(impHtmlXls.status, 200, 'File HTML-table .xls khas SISKOHAT harus terbaca');
+    assert.strictEqual(impHtmlXls.data.inserted, 1);
+    assert.strictEqual(impHtmlXls.data.autoFixed9Digit, 1);
 
     // Lanjut uji import Kab. Bekasi standar
     const siskohatPath = path.join(tmpRoot, 'SISKOHAT_BEKASI.xlsx');
