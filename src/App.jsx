@@ -1,25 +1,21 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   LayoutDashboard,
-  FileSpreadsheet,
   UploadCloud,
+  FileSpreadsheet,
   Wrench,
   Archive,
   Settings,
   RefreshCw,
-  Wifi,
-  WifiOff,
   Download,
   CheckCircle2,
   AlertTriangle,
-  Sparkles,
   X
 } from 'lucide-react';
 import { apiGet, setApiBaseUrl } from './api';
 import SmartImportPage from './pages/SmartImportPage';
 import DashboardPage from './pages/DashboardPage';
 import PraRobotPage from './pages/PraRobotPage';
-import PascaRobotPage from './pages/PascaRobotPage';
 import PerbaikanPage from './pages/PerbaikanPage';
 import ArsipAuditPage from './pages/ArsipAuditPage';
 import SettingsPage from './pages/SettingsPage';
@@ -28,7 +24,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [role, setRole] = useState('admin'); // 'admin' | 'koordinator'
   const [appInfo, setAppInfo] = useState({
-    version: '1.0.0',
+    version: '1.1.0',
     isPackaged: false,
     lanIps: [],
     config: { mode: 'host', hostUrl: 'http://127.0.0.1:8484', autoUpdateInternet: true, autoBackupOnClose: true }
@@ -94,142 +90,125 @@ export default function App() {
     return () => {
       if (cleanupUpdate) cleanupUpdate();
     };
-  }, [checkServerConnection]);
+  }, [checkServerConnection, showToast]);
 
   const handleSwitchRole = async (nextRole) => {
     setRole(nextRole);
     if (window.nusukDesktop) {
       await window.nusukDesktop.saveLocalConfig({ role: nextRole });
     }
-    if (nextRole === 'koordinator' && (activeTab === 'prarobot' || activeTab === 'pascarobot')) {
+    if (nextRole === 'koordinator' && activeTab === 'prarobot') {
       setActiveTab('perbaikan');
     }
     showToast(
       nextRole === 'admin'
-        ? 'Mode Admin Laporan (Host) aktif: seluruh modul tersedia.'
-        : 'Mode Koordinator Tim Perbaikan aktif: fokus pada Antrean Tolak Nusuk & Laporan Harian.'
+        ? 'Beralih ke tampilan Admin Laporan.'
+        : 'Beralih ke tampilan Tim Perbaikan.'
     );
   };
 
   const triggerRefresh = () => setRefreshTick((t) => t + 1);
 
   const navItems = [
-    { id: 'smartimport', label: 'Import Pintar (Auto)', icon: Sparkles, roles: ['admin', 'koordinator'] },
-    { id: 'dashboard', label: '1. Rekap Provinsi', icon: LayoutDashboard, roles: ['admin', 'koordinator'] },
-    { id: 'prarobot', label: '2. Data Master & Pra-Robot', icon: FileSpreadsheet, roles: ['admin'] },
-    { id: 'pascarobot', label: '3. Pasca-Robot', icon: UploadCloud, roles: ['admin'] },
-    { id: 'perbaikan', label: '4. Tim Perbaikan', icon: Wrench, roles: ['admin', 'koordinator'] },
-    { id: 'arsip', label: '5. Brankas & Audit', icon: Archive, roles: ['admin', 'koordinator'] },
-    { id: 'settings', label: '6. Koneksi & Update', icon: Settings, roles: ['admin', 'koordinator'] }
+    { id: 'dashboard', label: 'Rekap Provinsi', icon: LayoutDashboard, roles: ['admin', 'koordinator'] },
+    { id: 'smartimport', label: 'Import Excel', icon: UploadCloud, roles: ['admin', 'koordinator'] },
+    { id: 'prarobot', label: 'Siapkan Data Robot', icon: FileSpreadsheet, roles: ['admin'] },
+    { id: 'perbaikan', label: 'Tim Perbaikan', icon: Wrench, roles: ['admin', 'koordinator'] },
+    { id: 'arsip', label: 'Arsip & Lacak', icon: Archive, roles: ['admin', 'koordinator'] },
+    { id: 'settings', label: 'Pengaturan', icon: Settings, roles: ['admin', 'koordinator'] }
   ].filter((item) => item.roles.includes(role));
 
-  const primaryLanIp = health.lanIps?.[0] || appInfo.lanIps?.[0] || '127.0.0.1';
-  const isClientMode = appInfo.config?.mode === 'client';
-
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Topbar */}
-      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800">
+      {/* Topbar Bersih & Profesional */}
+      <header className="sticky top-0 z-30 bg-white border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-bold text-sm shadow-sm">
             NT
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm text-slate-900">NusukTrack Desktop</span>
-              <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
-                v{appInfo.version}
-              </span>
-            </div>
-            <p className="text-xs text-slate-500">
-              Pos Komando Pra-Robot, Pasca-Robot &amp; Laporan Harian Tim Perbaikan
-            </p>
+            <div className="font-bold text-sm text-slate-900 leading-tight">NusukTrack</div>
+            <div className="text-xs text-slate-500">Rekap Data Paspor &amp; Perbaikan Jamaah</div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Role Switcher */}
-          <div className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-0.5 text-xs">
+          {/* Pilihan Peran */}
+          <div className="flex items-center bg-slate-100 rounded-lg p-0.5 text-xs">
             <button
               onClick={() => handleSwitchRole('admin')}
               className={`px-3 py-1.5 rounded-md font-medium transition ${
-                role === 'admin' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                role === 'admin' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              Admin Laporan (Host)
+              Admin Laporan
             </button>
             <button
               onClick={() => handleSwitchRole('koordinator')}
               className={`px-3 py-1.5 rounded-md font-medium transition ${
-                role === 'koordinator' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                role === 'koordinator' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
               }`}
             >
-              Koordinator Perbaikan
+              Tim Perbaikan
             </button>
           </div>
 
-          {/* Pill Update Siap di Topbar (muncul jika user klik Nanti Saja) */}
+          {/* Tombol pengingat update jika ditunda */}
           {updateBanner?.state === 'downloaded' && updateDismissed && (
             <button
               onClick={() => setUpdateDismissed(false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm animate-pulse"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm"
             >
               <Download className="w-3.5 h-3.5" />
-              Update v{updateBanner.version} Siap
+              Pembaruan Siap
             </button>
           )}
 
-          {/* Connection Status */}
+          {/* Indikator Koneksi Sederhana */}
           <button
             onClick={checkServerConnection}
-            title="Klik untuk cek ulang koneksi server"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${
+            title="Klik untuk memeriksa koneksi data"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium border transition ${
               health.connected
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                 : 'bg-rose-50 text-rose-700 border-rose-200'
             }`}
           >
-            {health.connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            {health.connected
-              ? isClientMode
-                ? `Client Terhubung`
-                : `Host LAN: ${primaryLanIp}:${appInfo.config?.lanPort || 8484}`
-              : 'Server Belum Terhubung'}
+            <span
+              className={`w-2 h-2 rounded-full ${health.connected ? 'bg-emerald-500' : 'bg-rose-500'}`}
+            />
+            {health.connected ? 'Siap Dipakai' : 'Belum Terhubung'}
           </button>
         </div>
       </header>
 
-      {/* Friendly Floating Update Card (Ramah Orang Awam — tidak mengganggu pekerjaan) */}
+      {/* Kartu Pembaruan Ramah (Pojok Kanan Bawah) */}
       {updateBanner && !updateDismissed && (updateBanner.state === 'available' || updateBanner.state === 'downloading') && (
         <div className="fixed bottom-5 right-5 z-50 w-80 sm:w-96 bg-white border border-slate-200 rounded-2xl shadow-xl p-4 space-y-2.5 text-xs">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
                 <Download className="w-4 h-4 animate-bounce" />
               </div>
               <div>
                 <div className="font-bold text-slate-900 text-sm">
-                  Pembaruan Baru Ditemukan {updateBanner.version ? `(v${updateBanner.version})` : ''}
+                  Menyiapkan Versi Baru {updateBanner.version ? `(v${updateBanner.version})` : ''}
                 </div>
-                <div className="text-slate-500">Sedang mengunduh otomatis di latar belakang...</div>
+                <div className="text-slate-500">Anda tetap bisa bekerja seperti biasa.</div>
               </div>
             </div>
-            <button
-              onClick={() => setUpdateDismissed(true)}
-              title="Sembunyikan sementara"
-              className="text-slate-400 hover:text-slate-600"
-            >
+            <button onClick={() => setUpdateDismissed(true)} className="text-slate-400 hover:text-slate-600">
               <X className="w-4 h-4" />
             </button>
           </div>
           <div className="space-y-1">
-            <div className="flex justify-between text-[11px] font-medium text-slate-600">
-              <span>Anda tetap bisa bekerja seperti biasa</span>
-              <span className="font-mono font-bold text-indigo-600">{updateBanner.percent || 0}%</span>
+            <div className="flex justify-between text-[11px] text-slate-500">
+              <span>Mengunduh...</span>
+              <span className="font-mono font-semibold text-emerald-700">{updateBanner.percent || 0}%</span>
             </div>
-            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
               <div
-                className="h-full bg-indigo-600 rounded-full transition-all duration-300"
+                className="h-full bg-emerald-600 rounded-full transition-all duration-300"
                 style={{ width: `${Math.max(8, updateBanner.percent || 0)}%` }}
               />
             </div>
@@ -238,7 +217,7 @@ export default function App() {
       )}
 
       {updateBanner && !updateDismissed && updateBanner.state === 'downloaded' && (
-        <div className="fixed bottom-5 right-5 z-50 w-80 sm:w-[400px] bg-white border-2 border-emerald-500 rounded-2xl shadow-2xl p-4 space-y-3 text-xs">
+        <div className="fixed bottom-5 right-5 z-50 w-80 sm:w-96 bg-white border border-emerald-300 rounded-2xl shadow-2xl p-4 space-y-3 text-xs">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
@@ -246,47 +225,39 @@ export default function App() {
               </div>
               <div>
                 <div className="font-bold text-slate-900 text-sm">
-                  Pembaruan v{updateBanner.version} Siap Dipasang!
+                  Pembaruan v{updateBanner.version} Siap
                 </div>
-                <div className="text-emerald-700 font-medium">Tidak perlu install ulang &bull; Data 100% aman</div>
+                <div className="text-emerald-700 font-medium">Data Anda 100% aman</div>
               </div>
             </div>
-            <button
-              onClick={() => setUpdateDismissed(true)}
-              className="text-slate-400 hover:text-slate-600"
-            >
+            <button onClick={() => setUpdateDismissed(true)} className="text-slate-400 hover:text-slate-600">
               <X className="w-4 h-4" />
             </button>
           </div>
-
           <p className="text-slate-600 leading-relaxed">
-            Pembaruan sudah selesai diunduh. Klik <strong>Perbarui Sekarang</strong> agar aplikasi menutup sebentar (3–5 detik) lalu langsung terbuka kembali dengan versi baru.
+            Aplikasi akan menutup sebentar (±5 detik) lalu terbuka kembali otomatis dengan versi terbaru.
           </p>
-
-          <div className="flex items-center gap-2 pt-1">
+          <div className="flex items-center gap-2">
             <button
               onClick={() => window.nusukDesktop?.installUpdate()}
-              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition"
+              className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm transition"
             >
               Perbarui Sekarang
             </button>
             <button
               onClick={() => setUpdateDismissed(true)}
-              className="py-2.5 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
+              className="py-2.5 px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium transition"
             >
               Nanti Saja
             </button>
-          </div>
-          <div className="text-[11px] text-slate-400 text-center">
-            Jika pilih Nanti Saja, pembaruan otomatis terpasang saat aplikasi ditutup.
           </div>
         </div>
       )}
 
       {/* Body Layout */}
       <div className="flex-1 flex flex-col lg:flex-row min-w-0">
-        {/* Sidebar */}
-        <aside className="lg:w-60 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 p-3 flex flex-col justify-between gap-4">
+        {/* Sidebar Minimalis */}
+        <aside className="lg:w-56 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 p-3 flex flex-col justify-between gap-4">
           <nav className="flex lg:flex-col gap-1 overflow-x-auto">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -295,7 +266,7 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => setActiveTab(item.id)}
-                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition ${
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition ${
                     active
                       ? 'bg-emerald-600 text-white shadow-sm'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -308,32 +279,20 @@ export default function App() {
             })}
           </nav>
 
-          <div className="hidden lg:block bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2 text-xs">
-            <div className="font-semibold text-slate-700">Info Sinkronisasi</div>
-            <div className="flex justify-between text-slate-500">
-              <span>Mode</span>
-              <span className="font-mono font-semibold text-slate-800 uppercase">
-                {appInfo.config?.mode || 'HOST'}
-              </span>
-            </div>
-            <div className="flex justify-between text-slate-500">
-              <span>Update GitHub</span>
-              <span className="font-semibold text-emerald-700">
-                {appInfo.config?.autoUpdateInternet ? 'Aktif' : 'Manual'}
-              </span>
-            </div>
+          <div className="hidden lg:flex flex-col gap-2 pt-3 border-t border-slate-100">
             <button
               onClick={triggerRefresh}
-              className="w-full mt-1 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-medium inline-flex items-center justify-center gap-1.5"
+              className="w-full py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Muat Ulang Data
+              Segarkan Data
             </button>
+            <div className="text-[11px] text-slate-400 text-center">Versi {appInfo.version}</div>
           </div>
         </aside>
 
-        {/* Main Content */}
-        <main className="flex-1 p-4 md:p-6 space-y-4 min-w-0">
+        {/* Main Workspace */}
+        <main className="flex-1 p-5 md:p-6 space-y-5 min-w-0 max-w-[1440px] w-full mx-auto">
           {toast && (
             <div
               className={`rounded-xl px-4 py-3 text-xs font-medium border flex items-center justify-between gap-3 shadow-sm ${
@@ -358,6 +317,13 @@ export default function App() {
             </div>
           )}
 
+          {activeTab === 'dashboard' && (
+            <DashboardPage
+              refreshTick={refreshTick}
+              showToast={showToast}
+              onNavigate={setActiveTab}
+            />
+          )}
           {activeTab === 'smartimport' && (
             <SmartImportPage
               provinces={provinces}
@@ -366,23 +332,8 @@ export default function App() {
               onNavigate={setActiveTab}
             />
           )}
-          {activeTab === 'dashboard' && (
-            <DashboardPage
-              refreshTick={refreshTick}
-              showToast={showToast}
-              onNavigate={setActiveTab}
-            />
-          )}
           {activeTab === 'prarobot' && (
             <PraRobotPage
-              provinces={provinces}
-              refreshTick={refreshTick}
-              showToast={showToast}
-              onDataChanged={triggerRefresh}
-            />
-          )}
-          {activeTab === 'pascarobot' && (
-            <PascaRobotPage
               provinces={provinces}
               refreshTick={refreshTick}
               showToast={showToast}

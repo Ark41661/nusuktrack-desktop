@@ -554,6 +554,41 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             else if (parsed.status_nusuk === 'TOLAK_NUSUK') st.tolak++;
             else if (parsed.status_nusuk === 'GAGAL_CEK') st.gagal++;
             else if (parsed.status_nusuk === 'TOLAK_VERIFIKASI') st.tolakVerifikasi++;
+
+            // Sinkronisasi paket keluar (deteksi otomatis jika ada baris terpotong/hilang dari paket PC!)
+            const mBatch = meta.originalFilename.match(/(BATCH-\d+)/i);
+            const batchRef = (mBatch ? mBatch[1].toUpperCase() : '') || (existing ? existing.last_batch_id : '');
+            if (batchRef) {
+              dbManager.run(
+                `UPDATE batch_items SET is_returned = 1, hasil_status = ?, returned_at = ?
+                 WHERE batch_id = ? AND nomor_porsi = ?`,
+                [parsed.status_nusuk, now, batchRef, porsi]
+              );
+              st.affectedBatches = st.affectedBatches || new Set();
+              st.affectedBatches.add(batchRef);
+            }
+          }
+
+          // Perbarui status rekonsiliasi paket keluar yang terpengaruh
+          const batchReconciliation = [];
+          if (st.affectedBatches) {
+            for (const bId of st.affectedBatches) {
+              const b = dbManager.get('SELECT * FROM batch_robot WHERE batch_id = ?', [bId]);
+              if (!b) continue;
+              const retRow = dbManager.get(
+                'SELECT COUNT(*) AS cnt FROM batch_items WHERE batch_id = ? AND is_returned = 1',
+                [bId]
+              );
+              const totalKembali = Number(retRow?.cnt || 0);
+              const missing = Math.max(0, Number(b.total_keluar) - totalKembali);
+              const statusBatch = missing === 0 ? 'CLOSED' : totalKembali > 0 ? 'PARTIAL' : 'OPEN';
+              dbManager.run(
+                `UPDATE batch_robot SET total_kembali = ?, status_batch = ?, updated_at = ? WHERE batch_id = ?`,
+                [totalKembali, statusBatch, now, bId]
+              );
+              batchReconciliation.push({ batch_id: bId, total_keluar: Number(b.total_keluar), total_kembali: totalKembali, missing });
+            }
+            delete st.affectedBatches;
           }
 
           dbManager.run(
@@ -566,7 +601,8 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             targetRoute: route,
             ok: true,
             vaultId,
-            summaryText: `Pasca-Robot (Smart Merge): ${st.terima} Terima, ${st.tolak} Tolak, ${st.gagal} Gagal, ${st.tolakVerifikasi} Verif (+${st.heldAsMaster} disimpan ke Master, ${st.protectedDowngrade} status lebih tinggi dilindungi).`,
+            batchReconciliation,
+            summaryText: `Hasil Robot tersimpan: ${st.terima} Terima Nusuk, ${st.tolak} Tolak Nusuk, ${st.gagal} Gagal Cek, ${st.tolakVerifikasi} Tolak Verifikasi${st.heldAsMaster > 0 ? ` (+${st.heldAsMaster} data belum diproses ikut disimpan)` : ''}.`,
             stats: st
           });
         } else if (route === 'PERBAIKAN') {
