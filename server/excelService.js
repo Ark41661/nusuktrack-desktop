@@ -193,7 +193,12 @@ function extractRobotStatusFallback(rowArr, colMap) {
     });
   }
 
-  return { records, colMap, headerRowIdx: headerRowIdx + 1 };
+  return {
+    records,
+    colMap,
+    headers: (matrix[headerRowIdx] || []).map((v) => rawCellToString(v)),
+    headerRowIdx: headerRowIdx + 1
+  };
 }
 
 /**
@@ -543,6 +548,137 @@ async function buildPrecheckErrorWorkbook(rows) {
   return wb;
 }
 
+/**
+ * 6. Export Data Jamaah Terfilter (per Provinsi / per Kabupaten / per Status)
+ */
+async function buildFilteredJamaahWorkbook({ title, rows }) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Data Terfilter');
+
+  ws.mergeCells('A1:J1');
+  ws.getCell('A1').value = title || 'DATA JAMAAH TERFILTER';
+  ws.getCell('A1').font = { size: 13, bold: true };
+
+  ws.getRow(3).values = [
+    'No',
+    'Kloter',
+    'Nomor Porsi',
+    'Nama',
+    'Nomor Paspor',
+    'Provinsi',
+    'Kabupaten',
+    'Status Trial Nusuk',
+    'Status Perbaikan',
+    'Keterangan Terakhir'
+  ];
+  ws.getRow(3).font = { bold: true };
+  ws.getRow(3).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+
+  ws.columns = [
+    { width: 6 },
+    { width: 10 },
+    { width: 16 },
+    { width: 30 },
+    { width: 16 },
+    { width: 22 },
+    { width: 24 },
+    { width: 18 },
+    { width: 18 },
+    { width: 42 }
+  ];
+
+  rows.forEach((r, idx) => {
+    const row = ws.addRow([
+      idx + 1,
+      r.kloter || '',
+      String(r.nomor_porsi || ''),
+      r.nama || '',
+      r.nomor_paspor || '',
+      r.provinsi_label || '',
+      r.kabupaten || '',
+      r.status_nusuk || '',
+      r.status_perbaikan || '',
+      r.last_keterangan || ''
+    ]);
+    row.getCell(3).numFmt = '@';
+  });
+
+  return wb;
+}
+
+/**
+ * 7. Export Paket Bagi Rata Tim Perbaikan (WAJIB 1 Provinsi, boleh multi-Kabupaten)
+ * Sheet 1: All Data (1 Provinsi)
+ * Sheet 2: Ringkasan Bagi Rata per Petugas
+ * Sheet 3..N: Sheet masing-masing Petugas agar langsung siap kerja!
+ */
+async function buildFairAssignWorkbook({ provinceLabel, tanggal, detailRows, summaryByPetugas }) {
+  const wb = new ExcelJS.Workbook();
+
+  const addTaskSheet = (sheetName, rows) => {
+    const safeName = String(sheetName || 'Sheet').replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Data';
+    const ws = wb.addWorksheet(safeName);
+    ws.columns = [
+      { header: 'no urut', key: 'no', width: 9 },
+      { header: 'Nomor Porsi', key: 'nomor_porsi', width: 16 },
+      { header: 'Nama', key: 'nama', width: 30 },
+      { header: 'Nomor Paspor', key: 'nomor_paspor', width: 16 },
+      { header: 'Petugas', key: 'petugas', width: 18 },
+      { header: 'Provinsi', key: 'provinsi_label', width: 22 },
+      { header: 'Kabupaten', key: 'kabupaten', width: 24 },
+      { header: 'status', key: 'status', width: 24 },
+      { header: 'keterangan_robot', key: 'keterangan_robot', width: 40 }
+    ];
+    ws.getRow(1).font = { bold: true };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+
+    rows.forEach((r, idx) => {
+      const row = ws.addRow({
+        no: idx + 1,
+        nomor_porsi: String(r.nomor_porsi || ''),
+        nama: r.nama || '',
+        nomor_paspor: r.nomor_paspor || '',
+        petugas: r.assigned_petugas || '',
+        provinsi_label: provinceLabel || r.provinsi_label || '',
+        kabupaten: r.kabupaten || '',
+        status: '',
+        keterangan_robot: r.last_keterangan || ''
+      });
+      row.getCell(2).numFmt = '@';
+    });
+  };
+
+  // Sheet 1: All Data (1 Provinsi)
+  addTaskSheet(`All Data`, detailRows);
+
+  // Sheet 2: Ringkasan Bagi Rata
+  const wsSum = wb.addWorksheet('Ringkasan Pembagian');
+  wsSum.mergeCells('A1:D1');
+  wsSum.getCell('A1').value = `PEMBAGIAN TUGAS PERBAIKAN PASPOR — PROVINSI ${provinceLabel} (${tanggal})`;
+  wsSum.getCell('A1').font = { size: 12, bold: true };
+  wsSum.getRow(3).values = ['No', 'Nama Petugas', 'Jumlah Data (Provinsi Ini)', 'Kabupaten Tercakup'];
+  wsSum.getRow(3).font = { bold: true };
+  wsSum.getRow(3).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9D9D9' } };
+  wsSum.columns = [{ width: 6 }, { width: 24 }, { width: 24 }, { width: 42 }];
+
+  summaryByPetugas.forEach((s, idx) => {
+    wsSum.addRow([idx + 1, s.petugas, s.count, s.kabupatens.join(', ')]);
+  });
+
+  // Sheet 3..N: Per Petugas
+  const byPetugas = new Map();
+  for (const r of detailRows) {
+    const p = r.assigned_petugas || 'Petugas';
+    if (!byPetugas.has(p)) byPetugas.set(p, []);
+    byPetugas.get(p).push(r);
+  }
+  for (const [petugasName, pRows] of byPetugas.entries()) {
+    addTaskSheet(petugasName, pRows);
+  }
+
+  return wb;
+}
+
 module.exports = {
   formatTanggalIndonesia,
   readExcelFile,
@@ -550,5 +686,7 @@ module.exports = {
   buildRekapProvinsiWorkbook,
   buildLaporanHarianPerbaikanWorkbook,
   buildKanwilTolakPasporWorkbook,
-  buildPrecheckErrorWorkbook
+  buildPrecheckErrorWorkbook,
+  buildFilteredJamaahWorkbook,
+  buildFairAssignWorkbook
 };

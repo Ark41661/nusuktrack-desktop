@@ -15,6 +15,7 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
   const [searchProv, setSearchProv] = useState('');
   const [selectedProv, setSelectedProv] = useState(null);
   const [kabRows, setKabRows] = useState([]);
+  const [exportStatusFilter, setExportStatusFilter] = useState('ALL');
   const [exporting, setExporting] = useState(false);
 
   const loadSummary = useCallback(async () => {
@@ -64,6 +65,19 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
       showToast(err.message, 'error');
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleExportFilteredRegion = async (provCode, kabName = '') => {
+    try {
+      const qs = new URLSearchParams();
+      if (provCode) qs.set('provinsi_code', String(provCode));
+      if (kabName && kabName !== '(Belum Diisi)') qs.set('kabupaten', kabName);
+      if (exportStatusFilter !== 'ALL') qs.set('status_nusuk', exportStatusFilter);
+      const fname = await downloadFileFromApi(`/api/reports/export-filtered?${qs.toString()}`, 'DATA_WILAYAH.xlsx');
+      showToast(`Berhasil download Excel wilayah terpilih: ${fname}`);
+    } catch (err) {
+      showToast(err.message, 'error');
     }
   };
 
@@ -299,9 +313,18 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
                   const pct = k.data_masuk > 0 ? Math.round((k.terima_nusuk / k.data_masuk) * 100) : 0;
                   return (
                     <div key={k.kabupaten} className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
-                      <div className="flex justify-between font-semibold text-slate-800">
-                        <span>{k.kabupaten}</span>
-                        <span className="font-mono">{Number(k.total_master).toLocaleString('id-ID')} data</span>
+                      <div className="flex justify-between items-center gap-2 font-semibold text-slate-800">
+                        <span className="truncate">{k.kabupaten}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono">{Number(k.total_master).toLocaleString('id-ID')} data</span>
+                          <button
+                            onClick={() => handleExportFilteredRegion(selectedProv.provinsi_code, k.kabupaten)}
+                            title={`Download Excel khusus ${k.kabupaten}`}
+                            className="p-1 rounded bg-white border border-slate-200 hover:bg-emerald-50 hover:text-emerald-700"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
                         <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
@@ -320,6 +343,28 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
           </div>
 
           <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
+            {selectedProv && (
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={exportStatusFilter}
+                  onChange={(e) => setExportStatusFilter(e.target.value)}
+                  className="px-2 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs flex-1"
+                >
+                  <option value="ALL">Semua Status</option>
+                  <option value="TERIMA_NUSUK">Terima Nusuk</option>
+                  <option value="TOLAK_NUSUK">Tolak Nusuk</option>
+                  <option value="GAGAL_CEK">Gagal Cek</option>
+                  <option value="TOLAK_VERIFIKASI">Tolak Verifikasi</option>
+                  <option value="BELUM_PROSES">Belum Proses</option>
+                </select>
+                <button
+                  onClick={() => handleExportFilteredRegion(selectedProv.provinsi_code)}
+                  className="py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export Prov Ini
+                </button>
+              </div>
+            )}
             <button
               onClick={() => onNavigate('prarobot')}
               className="w-full py-2 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold inline-flex items-center justify-center gap-1.5"

@@ -9,6 +9,7 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
   const [batches, setBatches] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [lastImport, setLastImport] = useState(null);
+  const [wrongFileAlert, setWrongFileAlert] = useState('');
   const [recentRows, setRecentRows] = useState([]);
   const [statusFilter, setStatusFilter] = useState('ALL');
 
@@ -32,6 +33,7 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
   const handleMultiImport = async (fileList) => {
     if (!fileList || fileList.length === 0) return;
     setUploading(true);
+    setWrongFileAlert('');
     try {
       const fd = new FormData();
       Array.from(fileList).forEach((f) => fd.append('files', f));
@@ -48,7 +50,12 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
       onDataChanged();
       loadData();
     } catch (err) {
-      showToast(err.message, 'error');
+      if (err.payload?.wrongFileType) {
+        setWrongFileAlert(err.message);
+        showToast(err.message, 'warning');
+      } else {
+        showToast(err.message, 'error');
+      }
     } finally {
       setUploading(false);
     }
@@ -79,6 +86,16 @@ export default function PascaRobotPage({ provinces, refreshTick, showToast, onDa
           Pilih banyak file Excel hasil dari berbagai PC robot sekaligus. Sistem otomatis memetakan PASPOR VALID, PASPOR TIDAK VALID, GAGAL CEK, dan TOLAK VERIFIKASI.
         </p>
       </div>
+
+      {wrongFileAlert && (
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-xl p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Upload Ditolak Otomatis (Perlindungan Anti Salah File)</div>
+            <p className="mt-0.5">{wrongFileAlert}</p>
+          </div>
+        </div>
+      )}
 
       {/* Multi-file Upload Box */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-4">

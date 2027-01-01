@@ -23,7 +23,8 @@ const {
   sanitizeNomorPorsi,
   validatePreCheck,
   classifyRobotResult,
-  classifyPerbaikanStatus
+  classifyPerbaikanStatus,
+  detectExcelFileType
 } = require('./parser');
 const {
   readExcelFile,
@@ -31,7 +32,9 @@ const {
   buildRekapProvinsiWorkbook,
   buildLaporanHarianPerbaikanWorkbook,
   buildKanwilTolakPasporWorkbook,
-  buildPrecheckErrorWorkbook
+  buildPrecheckErrorWorkbook,
+  buildFilteredJamaahWorkbook,
+  buildFairAssignWorkbook
 } = require('./excelService');
 
 function sha256File(filePath) {
@@ -238,6 +241,63 @@ function createServerApp(dbManager, options = {}) {
     }
   });
 
+  // Export Data Jamaah Terfilter per Provinsi / Kabupaten / Status
+  app.get('/api/reports/export-filtered', async (req, res) => {
+    try {
+      const provCode = req.query.provinsi_code ? Number(req.query.provinsi_code) : 0;
+      const kabupatenRaw = String(req.query.kabupaten || '').trim();
+      const statusNusuk = String(req.query.status_nusuk || 'ALL').trim();
+
+      const conds = [];
+      const params = [];
+      if (provCode > 0) {
+        conds.push('provinsi_code = ?');
+        params.push(provCode);
+      }
+      if (kabupatenRaw) {
+        const kabs = kabupatenRaw.split(',').map((s) => s.trim()).filter(Boolean);
+        if (kabs.length === 1) {
+          conds.push('kabupaten = ?');
+          params.push(kabs[0]);
+        } else if (kabs.length > 1) {
+          conds.push(`kabupaten IN (${kabs.map(() => '?').join(',')})`);
+          params.push(...kabs);
+        }
+      }
+      if (statusNusuk && statusNusuk !== 'ALL') {
+        conds.push('status_nusuk = ?');
+        params.push(statusNusuk);
+      }
+
+      const whereSql = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+      const rows = dbManager.all(
+        `SELECT * FROM master_jamaah ${whereSql} ORDER BY provinsi_code ASC, kabupaten ASC, nomor_porsi ASC`,
+        params
+      );
+
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'Tidak ada data jamaah untuk filter wilayah/status tersebut.' });
+      }
+
+      const provObj = provCode > 0 ? getProvinceByCode(provCode) : null;
+      const regionTag = kabupatenRaw
+        ? kabupatenRaw.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 28)
+        : provObj
+        ? provObj.label.replace(/[^a-zA-Z0-9]/g, '_')
+        : 'NASIONAL';
+      const title = `DATA JAMAAH ${provObj ? provObj.label : 'NASIONAL'}${kabupatenRaw ? ' — ' + kabupatenRaw : ''} (${statusNusuk})`;
+      const wb = await buildFilteredJamaahWorkbook({ title, rows });
+      const fname = `DATA_${regionTag}_${statusNusuk}_${rows.length}data.xlsx`;
+
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      await wb.xlsx.write(res);
+      res.end();
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // ==================== MODUL PRA-ROBOT ====================
   // 1. Import Master SISKOHAT + Pre-Check 10 digit & Auto-Deduplikasi
   app.post('/api/pra-robot/import-siskohat', upload.single('file'), async (req, res) => {
@@ -261,7 +321,28 @@ function createServerApp(dbManager, options = {}) {
       }
 
       const isCsv = file.originalname.toLowerCase().endsWith('.csv');
-      const { records } = await readExcelFile(file.path, isCsv);
+      const { records, headers } = await readExcelFile(file.path, isCsv);
+
+      // Guard Anti Salah Upload File di Pra-Robot
+      const detectedType = detectExcelFileType(headers, records);
+      if (detectedType.type === 'LAPORAN_PERBAIKAN') {
+        fs.unlinkSync(file.path);
+        return res.status(422).json({
+          wrongFileType: true,
+          detectedType: detectedType.type,
+          suggestedMenu: 'perbaikan',
+          error: `Salah menu upload! "${file.originalname}" terdeteksi sebagai file Laporan Tim Perbaikan (${detectedType.reason}). Silakan upload di menu "4. Tim Perbaikan" agar data tidak tercampur.`
+        });
+      }
+      if (detectedType.type === 'HASIL_ROBOT') {
+        fs.unlinkSync(file.path);
+        return res.status(422).json({
+          wrongFileType: true,
+          detectedType: detectedType.type,
+          suggestedMenu: 'pascarobot',
+          error: `Salah menu upload! "${file.originalname}" sudah berisi hasil robot (${detectedType.reason}). Silakan upload di menu "3. Pasca-Robot".`
+        });
+      }
 
       const now = new Date().toISOString();
       const storedFilename = `${now.slice(0, 10)}_SISKOHAT_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
@@ -645,6 +726,34 @@ function createServerApp(dbManager, options = {}) {
 
     try {
       for (const file of files) {
+        const isCsv = file.originalname.toLowerCase().endsWith('.csv');
+        const { records, headers } = await readExcelFile(file.path, isCsv);
+
+        // Guard Anti Salah Upload File di Pasca-Robot (dicek sebelum hash agar langsung memberi tahu salah menu!)
+        const detectedType = detectExcelFileType(headers, records);
+        if (detectedType.type === 'LAPORAN_PERBAIKAN') {
+          fs.unlinkSync(file.path);
+          resultsPerFile.push({
+            filename: file.originalname,
+            rejected: true,
+            wrongFileType: true,
+            suggestedMenu: 'perbaikan',
+            reason: `Salah menu! Ini file Laporan Tim Perbaikan (${detectedType.reason}). Upload di menu "4. Tim Perbaikan".`
+          });
+          continue;
+        }
+        if (detectedType.type === 'SISKOHAT_RAW' || detectedType.type === 'PRA_ROBOT_EMPTY') {
+          fs.unlinkSync(file.path);
+          resultsPerFile.push({
+            filename: file.originalname,
+            rejected: true,
+            wrongFileType: true,
+            suggestedMenu: 'prarobot',
+            reason: `Salah menu! File ini belum memiliki hasil robot (${detectedType.reason}). Upload di menu "2. Pra-Robot".`
+          });
+          continue;
+        }
+
         const fileHash = sha256File(file.path);
         const existingVault = dbManager.get('SELECT * FROM import_vault WHERE file_hash = ?', [fileHash]);
         const prevWasEmptyImport =
@@ -662,8 +771,6 @@ function createServerApp(dbManager, options = {}) {
           continue;
         }
 
-        const isCsv = file.originalname.toLowerCase().endsWith('.csv');
-        const { records } = await readExcelFile(file.path, isCsv);
         const now = new Date().toISOString();
         const today = now.slice(0, 10);
 
@@ -908,6 +1015,18 @@ function createServerApp(dbManager, options = {}) {
 
       dbManager.save();
 
+      // Jika semua file ditolak karena salah menu upload, kembalikan status 422 agar UI menampilkan peringatan jelas
+      const wrongFiles = resultsPerFile.filter((r) => r.wrongFileType);
+      if (aggregate.filesProcessed === 0 && wrongFiles.length > 0) {
+        return res.status(422).json({
+          ok: false,
+          wrongFileType: true,
+          suggestedMenu: wrongFiles[0].suggestedMenu,
+          error: wrongFiles.map((w) => `${w.filename}: ${w.reason}`).join(' | '),
+          resultsPerFile
+        });
+      }
+
       res.json({
         ok: true,
         summary: {
@@ -1000,13 +1119,55 @@ function createServerApp(dbManager, options = {}) {
         `
         SELECT *
         FROM master_jamaah
-        WHERE status_nusuk = 'TOLAK_NUSUK' OR status_perbaikan IN ('PROSES_PERBAIKAN', 'EDIT_PASPOR', 'TOLAK_PASPOR', 'TOLAK_VERIFIKASI')
+        WHERE (status_nusuk = 'TOLAK_NUSUK' OR status_perbaikan IN ('PROSES_PERBAIKAN', 'EDIT_PASPOR', 'TOLAK_PASPOR', 'TOLAK_VERIFIKASI'))
         ${provCode > 0 ? 'AND provinsi_code = ?' : ''}
         ORDER BY updated_at DESC
         LIMIT 200
       `,
         provCode > 0 ? [provCode] : []
       );
+
+      // Rekap Laporan Harian per Provinsi (supaya 1 file laporan selalu 1 Provinsi!)
+      const rekapPerProvinsi = dbManager.all(
+        `
+        SELECT
+          provinsi_code,
+          COALESCE(NULLIF(provinsi_label, ''), '(Belum Dipetakan)') AS provinsi_label,
+          COUNT(*) AS all_data,
+          SUM(CASE WHEN status_hasil = 'EDIT_PASPOR' THEN 1 ELSE 0 END) AS edit_paspor,
+          SUM(CASE WHEN status_hasil = 'TOLAK_PASPOR' THEN 1 ELSE 0 END) AS tolak_paspor,
+          SUM(CASE WHEN status_hasil = 'TOLAK_VERIFIKASI' THEN 1 ELSE 0 END) AS tolak_verifikasi
+        FROM perbaikan_logs ${logWhere}
+        GROUP BY provinsi_code, provinsi_label
+        ORDER BY all_data DESC
+      `,
+        logParams
+      );
+
+      // Beban Tugas Hari Ini per Petugas (lintas provinsi, agar tahu siapa yang baru dapat sedikit)
+      const targetDate = tanggal || new Date().toISOString().slice(0, 10);
+      const bebanRows = dbManager.all(
+        `
+        SELECT
+          assigned_petugas AS petugas,
+          provinsi_label,
+          COUNT(*) AS total
+        FROM master_jamaah
+        WHERE assigned_petugas != ''
+          AND (assigned_date = ? OR perbaikan_date = ?)
+          AND status_perbaikan IN ('PROSES_PERBAIKAN', 'EDIT_PASPOR', 'TOLAK_PASPOR', 'TOLAK_VERIFIKASI')
+        GROUP BY assigned_petugas, provinsi_label
+      `,
+        [targetDate, targetDate]
+      );
+      const bebanMap = new Map();
+      for (const b of bebanRows) {
+        if (!bebanMap.has(b.petugas)) bebanMap.set(b.petugas, { petugas: b.petugas, total: 0, breakdown: [] });
+        const item = bebanMap.get(b.petugas);
+        item.total += Number(b.total);
+        item.breakdown.push({ provinsi: b.provinsi_label || '-', count: Number(b.total) });
+      }
+      const bebanHarianPetugas = Array.from(bebanMap.values()).sort((a, b) => b.total - a.total);
 
       const petugasList = JSON.parse(dbManager.getSetting('petugas_list', '[]'));
 
@@ -1024,9 +1185,174 @@ function createServerApp(dbManager, options = {}) {
           tolak_verifikasi: Number(dailyTotals?.tolak_verifikasi || 0)
         },
         rekapPetugas,
+        rekapPerProvinsi,
+        bebanHarianPetugas,
         detailRows,
         petugasList
       });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Daftar antrean TOLAK_NUSUK per Provinsi & per Kabupaten (untuk Kalkulator Bagi Rata 1 Provinsi)
+  app.get('/api/perbaikan/province-queue', (req, res) => {
+    try {
+      const provCode = req.query.provinsi_code ? Number(req.query.provinsi_code) : 0;
+      const provincesWithQueue = dbManager.all(`
+        SELECT
+          provinsi_code,
+          COALESCE(NULLIF(provinsi_label, ''), '(Belum Dipetakan)') AS provinsi_label,
+          COUNT(*) AS total_belum_dibagi
+        FROM master_jamaah
+        WHERE status_nusuk = 'TOLAK_NUSUK' AND status_perbaikan = 'BELUM_DIBAGI' AND provinsi_code > 0
+        GROUP BY provinsi_code, provinsi_label
+        ORDER BY total_belum_dibagi DESC
+      `);
+
+      const selectedCode = provCode > 0 ? provCode : provincesWithQueue[0]?.provinsi_code || 0;
+      const kabupatens =
+        selectedCode > 0
+          ? dbManager.all(
+              `
+              SELECT
+                COALESCE(NULLIF(kabupaten, ''), '(Tanpa Kabupaten)') AS kabupaten,
+                COUNT(*) AS total
+              FROM master_jamaah
+              WHERE status_nusuk = 'TOLAK_NUSUK' AND status_perbaikan = 'BELUM_DIBAGI' AND provinsi_code = ?
+              GROUP BY kabupaten
+              ORDER BY total DESC
+            `,
+              [selectedCode]
+            )
+          : [];
+
+      res.json({
+        provincesWithQueue,
+        selectedProvCode: selectedCode,
+        kabupatens
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Pembagian Tugas Otomatis Bagi Rata (Fair Split) — WAJIB 1 Provinsi, boleh multi-Kabupaten
+  app.post('/api/perbaikan/assign-fair', async (req, res) => {
+    try {
+      const {
+        provinsi_code,
+        kabupaten_list = [],
+        petugas_list = [],
+        max_total = 0,
+        tanggal = new Date().toISOString().slice(0, 10)
+      } = req.body || {};
+
+      const provCode = Number(provinsi_code);
+      if (!provCode || provCode <= 0) {
+        return res.status(400).json({
+          error: 'Aturan Laporan 1 Provinsi: Wajib memilih tepat 1 Provinsi terlebih dahulu (tidak boleh mencampur beda provinsi).'
+        });
+      }
+      const cleanPetugas = (Array.isArray(petugas_list) ? petugas_list : [])
+        .map((p) => normalizePetugasName(p))
+        .filter(Boolean);
+      if (cleanPetugas.length === 0) {
+        return res.status(400).json({ error: 'Pilih minimal 1 petugas perbaikan untuk pembagian rata.' });
+      }
+
+      const provObj = getProvinceByCode(provCode);
+      const provLabel = provObj ? provObj.label : `PROVINSI_${provCode}`;
+
+      const conds = [`status_nusuk = 'TOLAK_NUSUK'`, `status_perbaikan = 'BELUM_DIBAGI'`, `provinsi_code = ?`];
+      const params = [provCode];
+      const cleanKabs = (Array.isArray(kabupaten_list) ? kabupaten_list : []).filter(Boolean);
+      if (cleanKabs.length > 0) {
+        conds.push(`COALESCE(NULLIF(kabupaten, ''), '(Tanpa Kabupaten)') IN (${cleanKabs.map(() => '?').join(',')})`);
+        params.push(...cleanKabs);
+      }
+
+      const limitClause = Number(max_total) > 0 ? 'LIMIT ?' : '';
+      if (Number(max_total) > 0) params.push(Number(max_total));
+
+      const rows = dbManager.all(
+        `SELECT * FROM master_jamaah WHERE ${conds.join(' AND ')} ORDER BY kabupaten ASC, nomor_porsi ASC ${limitClause}`,
+        params
+      );
+
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'Tidak ada data TOLAK NUSUK belum dibagi untuk provinsi/kabupaten terpilih.' });
+      }
+
+      // Cek beban harian masing-masing petugas agar sisa pembagian (+1) diprioritaskan ke petugas dengan beban paling sedikit!
+      const loadRows = dbManager.all(
+        `
+        SELECT assigned_petugas AS petugas, COUNT(*) AS cnt
+        FROM master_jamaah
+        WHERE assigned_date = ? AND assigned_petugas != ''
+        GROUP BY assigned_petugas
+      `,
+        [tanggal]
+      );
+      const currentLoad = new Map();
+      for (const l of loadRows) currentLoad.set(l.petugas, Number(l.cnt));
+
+      const orderedPetugas = [...cleanPetugas].sort((a, b) => (currentLoad.get(a) || 0) - (currentLoad.get(b) || 0));
+      const baseQty = Math.floor(rows.length / orderedPetugas.length);
+      const remainder = rows.length % orderedPetugas.length;
+
+      // Hitung jatah per petugas (misal 11 / 5 => [3, 2, 2, 2, 2])
+      const allocations = orderedPetugas.map((petugas, idx) => ({
+        petugas,
+        quota: baseQty + (idx < remainder ? 1 : 0),
+        kabSet: new Set()
+      }));
+
+      const now = new Date().toISOString();
+      let cursor = 0;
+      const assignedRows = [];
+
+      for (const alloc of allocations) {
+        for (let k = 0; k < alloc.quota && cursor < rows.length; k++) {
+          const r = rows[cursor++];
+          dbManager.run(
+            `UPDATE master_jamaah SET status_perbaikan = 'PROSES_PERBAIKAN', assigned_petugas = ?, assigned_date = ?, updated_at = ? WHERE nomor_porsi = ?`,
+            [alloc.petugas, tanggal, now, r.nomor_porsi]
+          );
+          dbManager.run(
+            `INSERT INTO status_history (nomor_porsi, jalur, status_lama, status_baru, sumber, keterangan, aktor, created_at)
+             VALUES (?, 'PERBAIKAN', 'BELUM_DIBAGI', 'PROSES_PERBAIKAN', 'FAIR_SPLIT', ?, 'Koordinator Perbaikan', ?)`,
+            [r.nomor_porsi, `Bagi rata 1 Provinsi (${provLabel}) ke ${alloc.petugas}`, now]
+          );
+          if (r.kabupaten) alloc.kabSet.add(r.kabupaten);
+          assignedRows.push({ ...r, assigned_petugas: alloc.petugas, provinsi_label: provLabel });
+        }
+      }
+
+      dbManager.save();
+
+      const summaryByPetugas = allocations
+        .filter((a) => a.quota > 0)
+        .map((a) => ({
+          petugas: a.petugas,
+          count: a.quota,
+          kabupatens: Array.from(a.kabSet)
+        }));
+
+      const wb = await buildFairAssignWorkbook({
+        provinceLabel: provLabel,
+        tanggal,
+        detailRows: assignedRows,
+        summaryByPetugas
+      });
+
+      const fname = `TUGAS_PERBAIKAN_${provLabel.replace(/[^a-zA-Z0-9]/g, '_')}_${tanggal}_${assignedRows.length}data.xlsx`;
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      res.setHeader('X-Assigned-Count', String(assignedRows.length));
+      res.setHeader('X-Fair-Distribution', JSON.stringify(summaryByPetugas.map((s) => `${s.petugas}:${s.count}`)));
+      await wb.xlsx.write(res);
+      res.end();
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -1153,10 +1479,31 @@ function createServerApp(dbManager, options = {}) {
       const now = new Date().toISOString();
       const storedFilename = `${tanggalKerja}_PERBAIKAN_${Date.now()}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
       const storedPath = path.join(dbManager.vaultDir, storedFilename);
-      fs.copyFileSync(file.path, storedPath);
-
       const isCsv = file.originalname.toLowerCase().endsWith('.csv');
-      const { records } = await readExcelFile(file.path, isCsv);
+      const { records, headers } = await readExcelFile(file.path, isCsv);
+
+      // Guard Anti Salah Upload File di Tim Perbaikan
+      const detectedType = detectExcelFileType(headers, records);
+      if (detectedType.type === 'SISKOHAT_RAW' || detectedType.type === 'PRA_ROBOT_EMPTY') {
+        fs.unlinkSync(file.path);
+        return res.status(422).json({
+          wrongFileType: true,
+          detectedType: detectedType.type,
+          suggestedMenu: 'prarobot',
+          error: `Salah menu upload! "${file.originalname}" terdeteksi sebagai data mentah SISKOHAT/Pra-Robot (${detectedType.reason}). Silakan upload di menu "2. Pra-Robot".`
+        });
+      }
+      if (detectedType.type === 'HASIL_ROBOT') {
+        fs.unlinkSync(file.path);
+        return res.status(422).json({
+          wrongFileType: true,
+          detectedType: detectedType.type,
+          suggestedMenu: 'pascarobot',
+          error: `Salah menu upload! "${file.originalname}" terdeteksi sebagai file Hasil Robot (${detectedType.reason}), bukan Laporan Petugas Perbaikan. Silakan upload di menu "3. Pasca-Robot".`
+        });
+      }
+
+      fs.copyFileSync(file.path, storedPath);
       fs.unlinkSync(file.path);
 
       const existingVault = dbManager.get('SELECT id FROM import_vault WHERE file_hash = ?', [fileHash]);
@@ -1293,12 +1640,22 @@ function createServerApp(dbManager, options = {}) {
     }
   });
 
-  // Export Laporan Harian Tim Perbaikan (Provinsi + Kabupaten + Rekap Petugas)
+  // Export Laporan Harian Tim Perbaikan (Terkunci per 1 Provinsi, boleh multi-Kabupaten!)
   app.get('/api/perbaikan/export-harian', async (req, res) => {
     try {
       const tanggal = req.query.tanggal || '';
-      const logWhere = tanggal ? 'WHERE l.tanggal_kerja = ?' : '';
-      const params = tanggal ? [tanggal] : [];
+      const provCode = req.query.provinsi_code ? Number(req.query.provinsi_code) : 0;
+      const conds = [];
+      const params = [];
+      if (tanggal) {
+        conds.push('l.tanggal_kerja = ?');
+        params.push(tanggal);
+      }
+      if (provCode > 0) {
+        conds.push('l.provinsi_code = ?');
+        params.push(provCode);
+      }
+      const logWhere = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
 
       const detailRows = dbManager.all(
         `
@@ -1308,10 +1665,14 @@ function createServerApp(dbManager, options = {}) {
         FROM perbaikan_logs l
         LEFT JOIN master_jamaah m ON m.nomor_porsi = l.nomor_porsi
         ${logWhere}
-        ORDER BY l.id DESC
+        ORDER BY l.kabupaten ASC, l.petugas ASC, l.id DESC
       `,
         params
       );
+
+      if (detailRows.length === 0) {
+        return res.status(404).json({ error: 'Belum ada data laporan harian perbaikan untuk provinsi/tanggal tersebut.' });
+      }
 
       const rekapPetugas = dbManager.all(
         `
@@ -1329,13 +1690,15 @@ function createServerApp(dbManager, options = {}) {
         params
       );
 
+      const provObj = provCode > 0 ? getProvinceByCode(provCode) : null;
+      const provTag = provObj ? provObj.label.replace(/[^a-zA-Z0-9]/g, '_') : 'SEMUA_PROVINSI';
       const wb = await buildLaporanHarianPerbaikanWorkbook({
         detailRows: detailRows.map((r) => ({ ...r, status_perbaikan_label: formatPerbaikanLabel(r.status_hasil) })),
         rekapPetugas,
-        tanggal: tanggal || 'SEMUA_TANGGAL'
+        tanggal: `${provObj ? provObj.label + ' — ' : ''}${tanggal || 'SEMUA TANGGAL'}`
       });
 
-      const fname = `LAPORAN_HARIAN_PERBAIKAN_${tanggal || 'ALL'}.xlsx`;
+      const fname = `LAPORAN_HARIAN_PERBAIKAN_${provTag}_${tanggal || 'ALL'}.xlsx`;
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
       await wb.xlsx.write(res);

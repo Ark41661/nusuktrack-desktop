@@ -284,6 +284,55 @@ async function runTests() {
     assert.strictEqual(wbCheck.worksheets.length, 3, 'Harus berisi 3 sheet: Rekap Provinsi, Rincian Kabupaten, Penambahan Harian');
     console.log('   OK: Format Excel 34 Provinsi + Rumus SUM + 3 Sheet lolos 100%!');
 
+    console.log('7. Menguji Guard Anti Salah Upload File (Laporan Perbaikan ke Pasca-Robot & Hasil Robot ke Perbaikan)...');
+    const wrongToPasca = await postMultipart(baseUrl, '/api/pasca-robot/import', 'files', hasilGorontalo);
+    assert.strictEqual(wrongToPasca.status, 422, 'File Laporan Perbaikan yang salah masuk ke Pasca-Robot wajib DITOLAK (422)');
+    assert.strictEqual(wrongToPasca.data.wrongFileType, true);
+
+    const wrongToPerb = await postMultipart(baseUrl, '/api/perbaikan/import-hasil', 'file', hasilRobot1);
+    assert.strictEqual(wrongToPerb.status, 422, 'File Hasil Robot yang salah masuk ke Tim Perbaikan wajib DITOLAK (422)');
+    assert.strictEqual(wrongToPerb.data.wrongFileType, true);
+    console.log('   OK: Smart File Guard menolak salah menu upload sebelum menyentuh database!');
+
+    console.log('8. Menguji Fair Split Bagi Rata 11 data ke 5 petugas (1 Provinsi Multi-Kabupaten) + Export Terfilter...');
+    // Masukkan 11 data TOLAK NUSUK di BANTEN (6 Kab. Tangerang + 5 Kota Serang)
+    const bantenTolakPath = path.join(tmpRoot, 'BANTEN_TOLAK_11.xlsx');
+    const bantenRows = [];
+    for (let i = 1; i <= 11; i++) {
+      bantenRows.push([
+        i, 'JKG-01', `28000000${String(i).padStart(2, '0')}`, `JAMAAH BANTEN ${i}`, `Y80000${String(i).padStart(2, '0')}`,
+        i <= 6 ? 'KAB. TANGERANG' : 'KOTA SERANG', 'PASPOR TIDAK VALID', 'SCAN ULANG - Error Number 01026036'
+      ]);
+    }
+    await createSampleExcel(
+      bantenTolakPath,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      bantenRows
+    );
+    await postMultipart(baseUrl, '/api/pasca-robot/import', 'files', bantenTolakPath);
+
+    // Bagi rata 11 data BANTEN ke 5 petugas -> harus [3, 2, 2, 2, 2]
+    const fairRes = await fetch(`${baseUrl}/api/perbaikan/assign-fair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provinsi_code: 28,
+        kabupaten_list: ['KAB. TANGERANG', 'KOTA SERANG'],
+        petugas_list: ['Dewa', 'Wulan', 'Ilahi', 'Rais', 'Daan'],
+        tanggal: '2026-01-01'
+      })
+    });
+    assert.strictEqual(fairRes.status, 200);
+    assert.strictEqual(fairRes.headers.get('x-assigned-count'), '11');
+    const dist = JSON.parse(fairRes.headers.get('x-fair-distribution'));
+    const counts = dist.map((s) => Number(s.split(':')[1])).sort((a, b) => b - a);
+    assert.deepStrictEqual(counts, [3, 2, 2, 2, 2], '11 data dibagi 5 orang wajib menghasilkan distribusi [3, 2, 2, 2, 2]');
+
+    // Export terfilter khusus KAB. TANGERANG
+    const filtRes = await fetch(`${baseUrl}/api/reports/export-filtered?provinsi_code=28&kabupaten=KAB.%20TANGERANG&status_nusuk=TOLAK_NUSUK`);
+    assert.strictEqual(filtRes.status, 200, 'Export terfilter per Kabupaten harus berhasil');
+    console.log('   OK: Bagi Rata [3,2,2,2,2] (1 Provinsi Multi-Kabupaten) & Export Terfilter lolos 100%!');
+
     console.log('\nSEMUA PENGUJIAN END-TO-END NUSUKTRACK DESKTOP BERHASIL!');
   } finally {
     server.close();

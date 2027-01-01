@@ -6,6 +6,7 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
   const [fallbackProv, setFallbackProv] = useState('');
   const [uploading, setUploading] = useState(false);
   const [importRes, setImportRes] = useState(null);
+  const [wrongFileAlert, setWrongFileAlert] = useState('');
 
   // Batch splitter state
   const [jenisBatch, setJenisBatch] = useState('BARU');
@@ -40,6 +41,7 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
   const handleImportSiskohat = async (file, allowDuplicate = false) => {
     if (!file) return;
     setUploading(true);
+    setWrongFileAlert('');
     try {
       const fd = new FormData();
       fd.append('file', file);
@@ -53,7 +55,10 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
       onDataChanged();
       loadQueueAndBatches();
     } catch (err) {
-      if (err.payload?.duplicateFile) {
+      if (err.payload?.wrongFileType) {
+        setWrongFileAlert(err.message);
+        showToast(err.message, 'warning');
+      } else if (err.payload?.duplicateFile) {
         showToast(err.message, 'warning');
       } else {
         showToast(err.message, 'error');
@@ -127,6 +132,16 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
           Otomatis saring duplikat &amp; Nomor Porsi bukan 10 digit sebelum keluar ke robot, lalu pecah &amp; kunci paket per PC.
         </p>
       </div>
+
+      {wrongFileAlert && (
+        <div className="bg-amber-50 border-2 border-amber-400 rounded-xl p-3.5 text-xs text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold">Upload Ditolak Otomatis (Perlindungan Anti Salah File)</div>
+            <p className="mt-0.5">{wrongFileAlert}</p>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Card 1: Import SISKOHAT */}

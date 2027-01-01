@@ -254,6 +254,92 @@ function detectColumnMap(headers) {
   return map;
 }
 
+/**
+ * Deteksi otomatis tipe file Excel untuk mencegah salah upload antar menu
+ * (Pra-Robot SISKOHAT vs Pasca-Robot vs Tim Perbaikan Paspor).
+ * Return: { type: 'SISKOHAT_RAW' | 'LAPORAN_PERBAIKAN' | 'HASIL_ROBOT' | 'PRA_ROBOT_EMPTY' | 'UNKNOWN', reason: string }
+ */
+function detectExcelFileType(headers = [], records = []) {
+  const normHeaders = headers.map((h) => normalizeText(h));
+  const hasCol = (fn) => normHeaders.some(fn);
+
+  const hasPetugasCol = hasCol((h) => h === 'PETUGAS' || h === 'OPERATOR' || h === 'STAF');
+  const hasSiskohatCols =
+    hasCol((h) => h === 'STATUS LUNAS' || h === 'TGL LUNAS') ||
+    hasCol((h) => h === 'TGL PASPOR EXPIRED') ||
+    hasCol((h) => h === 'VAKSINASI COVID19' || h === 'PELUNASAN') ||
+    (hasCol((h) => h === 'NIK') && hasCol((h) => h === 'PETUGAS VERIFIKASI'));
+
+  const sample = records.slice(0, 120);
+  let robotMatchCount = 0;
+  let perbaikanMatchCount = 0;
+
+  for (const r of sample) {
+    const hStatus = r.header_status !== undefined ? r.header_status : r.status;
+    const hKet = r.header_keterangan !== undefined ? r.header_keterangan : r.keterangan;
+
+    // Cek apakah kolom header status/keterangan berisi aksi petugas perbaikan
+    const headerCombined = normalizeText(`${hStatus} ${hKet}`);
+    if (
+      headerCombined &&
+      !headerCombined.includes('PASPOR VALID') &&
+      !headerCombined.includes('PASPOR TIDAK VALID') &&
+      !headerCombined.includes('GAGAL CEK')
+    ) {
+      const pClass = classifyPerbaikanStatus(hStatus, hKet);
+      if (pClass === 'EDIT_PASPOR' || pClass === 'TOLAK_PASPOR' || pClass === 'TOLAK_VERIFIKASI') {
+        perbaikanMatchCount++;
+      }
+    }
+
+    // Cek apakah baris berisi hasil robot (baik di header maupun fallback kolom S/T)
+    const rClass = classifyRobotResult(r.status, r.keterangan);
+    if (rClass.status_nusuk === 'TERIMA_NUSUK' || rClass.status_nusuk === 'TOLAK_NUSUK' || rClass.status_nusuk === 'GAGAL_CEK') {
+      robotMatchCount++;
+    }
+  }
+
+  // 1. Prioritas: File SISKOHAT mentah 25 kolom
+  if (hasSiskohatCols && robotMatchCount === 0 && !hasPetugasCol) {
+    return {
+      type: 'SISKOHAT_RAW',
+      reason: 'Terdeteksi kolom khas data mentah SISKOHAT (NIK, Status Lunas, Tgl Paspor Expired, dll).'
+    };
+  }
+
+  // 2. File Laporan Perbaikan (punya kolom Petugas atau aksi Edit/Upload Ulang/Tolak Holo di kolom header)
+  if (hasPetugasCol && (perbaikanMatchCount > 0 || robotMatchCount === 0)) {
+    return {
+      type: 'LAPORAN_PERBAIKAN',
+      reason: 'Terdeteksi kolom "Petugas" dan status kerja Tim Perbaikan Paspor (Edit / Upload Ulang / Tolak).'
+    };
+  }
+  if (perbaikanMatchCount > 0 && perbaikanMatchCount >= robotMatchCount) {
+    return {
+      type: 'LAPORAN_PERBAIKAN',
+      reason: 'Terdeteksi status aksi Tim Perbaikan Paspor (Edit / Upload Ulang / Tolak Paspor).'
+    };
+  }
+
+  // 3. File Hasil Robot
+  if (robotMatchCount > 0) {
+    return {
+      type: 'HASIL_ROBOT',
+      reason: 'Terdeteksi status hasil robot (PASPOR VALID / PASPOR TIDAK VALID / GAGAL CEK).'
+    };
+  }
+
+  // 4. File Pra-Robot / SISKOHAT ringkas tanpa status
+  if (sample.length > 0) {
+    return {
+      type: 'PRA_ROBOT_EMPTY',
+      reason: 'Data belum memiliki status hasil robot maupun status kerja tim perbaikan.'
+    };
+  }
+
+  return { type: 'UNKNOWN', reason: 'Format file tidak dikenali atau kosong.' };
+}
+
 module.exports = {
   DEFAULT_PARSING_RULES,
   sanitizeNomorPorsi,
@@ -262,5 +348,6 @@ module.exports = {
   extractValidMetrics,
   classifyRobotResult,
   classifyPerbaikanStatus,
-  detectColumnMap
+  detectColumnMap,
+  detectExcelFileType
 };
