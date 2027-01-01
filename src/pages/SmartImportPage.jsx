@@ -194,6 +194,12 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
                           {meta.label}
                         </span>
                       )}
+                      {it.preview?.sheetsRead?.length > 1 && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium">
+                          {it.preview.sheetsRead.length} sheet dibaca
+                          <InfoTip text={`Sheet yang dibaca: ${it.preview.sheetsRead.join(', ')}${it.preview.skippedSheets?.length ? `. Dilewati (bukan tabel data): ${it.preview.skippedSheets.join(', ')}` : ''}`} />
+                        </span>
+                      )}
                       {it.preview?.provincesFound?.length > 0 && (
                         <span className="text-slate-500">
                           &bull; {it.preview.provincesFound.join(', ')}

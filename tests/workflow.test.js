@@ -422,6 +422,38 @@ async function runTests() {
     assert.strictEqual(auditMade.jamaah.kloter, 'DPS-05', 'Kolom kloter yang tadinya kosong wajib dilengkapi jadi DPS-05!');
     console.log('   OK: Smart Merge urutan acak + Field Enrichment + Database Diff Preview lolos 100%!');
 
+    console.log('11. Menguji Multi-Sheet Smart Reader (lewati sheet Ringkasan + gabung sheet All Data & per Petugas tanpa duplikat)...');
+    const multiSheetPath = path.join(tmpRoot, 'MULTI_SHEET_PERBAIKAN.xlsx');
+    const wbMulti = new ExcelJS.Workbook();
+    const wsRingkasan = wbMulti.addWorksheet('Ringkasan');
+    wsRingkasan.addRow(['LAPORAN RINGKAS HARIAN']);
+    wsRingkasan.addRow(['Total', 3]);
+
+    const wsAll = wbMulti.addWorksheet('All Data');
+    wsAll.addRow(['no urut', 'Nomor Porsi', 'Nama', 'Nomor Paspor', 'Petugas', 'Provinsi', 'Kabupaten', 'status']);
+    wsAll.addRow([1, '2000111001', 'JAMAAH SATU', 'X2000001', 'Dewa', 'KALIMANTAN TIMUR', 'KOTA BALIKPAPAN', '']); // status masih kosong di All Data!
+    wsAll.addRow([2, '2000111002', 'JAMAAH DUA', 'X2000002', 'Wulan', 'KALIMANTAN TIMUR', 'KOTA SAMARINDA', '']);
+
+    const wsDewa = wbMulti.addWorksheet('Dewa');
+    wsDewa.addRow(['no urut', 'Nomor Porsi', 'Nama', 'Nomor Paspor', 'Petugas', 'Provinsi', 'Kabupaten', 'status']);
+    wsDewa.addRow([1, '2000111001', 'JAMAAH SATU', 'X2000001', 'Dewa', 'KALIMANTAN TIMUR', 'KOTA BALIKPAPAN', 'Edit']);
+
+    const wsWulan = wbMulti.addWorksheet('Wulan');
+    wsWulan.addRow(['no urut', 'Nomor Porsi', 'Nama', 'Nomor Paspor', 'Petugas', 'Provinsi', 'Kabupaten', 'status']);
+    wsWulan.addRow([1, '2000111002', 'JAMAAH DUA', 'X2000002', 'Wulan', 'KALIMANTAN TIMUR', 'KOTA SAMARINDA', 'Upload ulang paspor']);
+    wsWulan.addRow([2, '2000111003', 'JAMAAH TIGA', 'X2000003', 'Wulan', 'KALIMANTAN TIMUR', 'KOTA SAMARINDA', 'Edit']);
+    await wbMulti.xlsx.writeFile(multiSheetPath);
+
+    const scanMultiForm = new FormData();
+    scanMultiForm.append('files', new Blob([fs.readFileSync(multiSheetPath)]), path.basename(multiSheetPath));
+    const scanMulti = await fetch(`${baseUrl}/api/smart-import/scan`, { method: 'POST', body: scanMultiForm }).then((r) => r.json());
+    assert.strictEqual(scanMulti.scans[0].targetRoute, 'PERBAIKAN');
+    assert.strictEqual(scanMulti.scans[0].preview.sheetsRead.length, 3, 'Harus membaca 3 sheet data (All Data, Dewa, Wulan) dan melewati Ringkasan');
+    assert.strictEqual(scanMulti.scans[0].preview.totalRows, 3, 'Harus tepat 3 baris unik setelah merge lintas sheet (tidak dobel jadi 5)');
+    assert.strictEqual(scanMulti.scans[0].preview.editPaspor, 2, 'Harus mendeteksi 2 Edit Paspor dari sheet Dewa & Wulan');
+    assert.strictEqual(scanMulti.scans[0].preview.tolakPaspor, 1, 'Harus mendeteksi 1 Tolak Paspor dari sheet Wulan');
+    console.log('   OK: Multi-Sheet Smart Reader (lewati sheet Ringkasan + gabung lintas sheet anti-duplikat) lolos 100%!');
+
     console.log('\nSEMUA PENGUJIAN END-TO-END NUSUKTRACK DESKTOP BERHASIL!');
   } finally {
     server.close();

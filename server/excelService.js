@@ -10,7 +10,8 @@
 
 const ExcelJS = require('exceljs');
 const XLSX = require('xlsx');
-const { detectColumnMap } = require('./parser');
+const { detectColumnMap, sanitizeNomorPorsi, classifyRobotResult, classifyPerbaikanStatus } = require('./parser');
+const { resolveProvinceFromName, resolveProvinceFromKabupaten } = require('./wilayah');
 
 const HARI_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 const BULAN_ID = [
@@ -53,68 +54,6 @@ function rawCellToString(val) {
   return String(val).trim();
 }
 
-/**
- * Membaca file Excel (.xlsx, .xls 97-2003 BIFF, HTML-table .xls khas SISKOHAT, XML .xls, .csv)
- * menggunakan SheetJS (XLSX) yang mendeteksi format dari isi biner/teks secara otomatis.
- */
-async function readExcelFile(filePath, isCsv = false) {
-  let matrix = [];
-
-  try {
-    const wb = XLSX.readFile(filePath, {
-      raw: true,
-      cellDates: true,
-      codepage: 65001
-    });
-    const firstSheetName = wb.SheetNames[0];
-    if (!firstSheetName) {
-      throw new Error('File Excel tidak memiliki worksheet.');
-    }
-    const ws = wb.Sheets[firstSheetName];
-    matrix = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
-  } catch (xlsxErr) {
-    // Fallback ke ExcelJS jika diperlukan
-    const workbook = new ExcelJS.Workbook();
-    if (isCsv || filePath.toLowerCase().endsWith('.csv')) {
-      await workbook.csv.readFile(filePath);
-    } else {
-      await workbook.xlsx.readFile(filePath);
-    }
-    const sheet = workbook.worksheets[0];
-    if (!sheet) throw xlsxErr;
-    for (let r = 1; r <= sheet.rowCount; r++) {
-      const row = sheet.getRow(r);
-      const arr = [];
-      row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-        arr[colNumber - 1] = cellToString(cell.value);
-      });
-      matrix.push(arr);
-    }
-  }
-
-  if (!matrix || matrix.length === 0) {
-    throw new Error('File Excel kosong atau tidak terbaca.');
-  }
-
-  let headerRowIdx = 0;
-  let colMap = {};
-
-  // Cari baris header (cek hingga 15 baris pertama untuk mengantisipasi judul di atas tabel SISKOHAT)
-  const maxScan = Math.min(matrix.length, 15);
-  for (let r = 0; r < maxScan; r++) {
-    const headers = (matrix[r] || []).map((v) => rawCellToString(v));
-    const detected = detectColumnMap(headers);
-    if (detected.nomor_porsi !== undefined || (detected.nama !== undefined && detected.nomor_paspor !== undefined)) {
-      headerRowIdx = r;
-      colMap = detected;
-      break;
-    }
-  }
-
-  if (colMap.nomor_porsi === undefined) {
-    throw new Error('Kolom "Kode Porsi" atau "Nomor Porsi" tidak ditemukan pada file Excel.');
-  }
-
 const ROBOT_STATUS_PATTERN = /(PASPOR\s+VALID|PASPOR\s+TIDAK\s+VALID|TERIMA\s+NUSUK|TOLAK\s+NUSUK|GAGAL\s+CEK|TOLAK\s+VERIFIKASI)/i;
 const ROBOT_KET_PATTERN = /(Terbaca di percobaan|SCAN ULANG|Error Number|Halaman upload paspor|Upload file gagal|pasfoto|1 suku kata|biovisa)/i;
 
@@ -124,9 +63,6 @@ function extractRobotStatusFallback(rowArr, colMap) {
   let status = headerStatus;
   let keterangan = headerKeterangan;
 
-  // Jika kolom status di posisi header kosong atau tidak memuat status robot,
-  // pindai kolom lain di baris ini (misal robot menulis di kolom S & T tanpa header).
-  // Penting: jangan timpa headerKeterangan jika sudah terisi (misal 'Edit' / 'Upload ulang paspor' di file perbaikan).
   const hasKnownStatus = ROBOT_STATUS_PATTERN.test(status);
   if (!hasKnownStatus) {
     const reservedCols = new Set(
@@ -160,7 +96,78 @@ function extractRobotStatusFallback(rowArr, colMap) {
   return { status, keterangan, headerStatus, headerKeterangan };
 }
 
+function scoreRecordCompleteness(rec) {
+  let score = 0;
+  const aksiStatus = rec.header_status !== undefined ? rec.header_status : rec.status;
+  const aksiKet = rec.header_keterangan !== undefined ? rec.header_keterangan : rec.keterangan;
+  const pClass = classifyPerbaikanStatus(aksiStatus, aksiKet);
+  if (pClass === 'EDIT_PASPOR' || pClass === 'TOLAK_PASPOR' || pClass === 'TOLAK_VERIFIKASI') {
+    score += 45;
+  }
+
+  const rClass = classifyRobotResult(rec.status, rec.keterangan);
+  if (rClass.status_nusuk === 'TERIMA_NUSUK') score += 50;
+  else if (rClass.status_nusuk === 'TOLAK_VERIFIKASI') score += 42;
+  else if (rClass.status_nusuk === 'TOLAK_NUSUK') score += 35;
+  else if (rClass.status_nusuk === 'GAGAL_CEK') score += 25;
+
+  if (rec.petugas) score += 5;
+  if (rec.kabupaten) score += 2;
+  if (rec.provinsi) score += 2;
+  if (rec.kloter) score += 1;
+  return score;
+}
+
+function mergeTwoRecords(existing, incoming) {
+  const existingScore = scoreRecordCompleteness(existing);
+  const incomingScore = scoreRecordCompleteness(incoming);
+  const primary = incomingScore > existingScore ? incoming : existing;
+  const secondary = incomingScore > existingScore ? existing : incoming;
+
+  return {
+    ...primary,
+    kloter: primary.kloter || secondary.kloter || '',
+    nama: primary.nama || secondary.nama || '',
+    nomor_paspor: primary.nomor_paspor || secondary.nomor_paspor || '',
+    kabupaten: primary.kabupaten || secondary.kabupaten || '',
+    provinsi: primary.provinsi || secondary.provinsi || '',
+    petugas: primary.petugas || secondary.petugas || '',
+    status: primary.status || secondary.status || '',
+    keterangan: primary.keterangan || secondary.keterangan || '',
+    header_status: primary.header_status || secondary.header_status || '',
+    header_keterangan: primary.header_keterangan || secondary.header_keterangan || ''
+  };
+}
+
+function extractRecordsFromMatrix(matrix, sheetName = '') {
+  if (!matrix || matrix.length === 0) return null;
+
+  let headerRowIdx = -1;
+  let colMap = {};
+  const maxScan = Math.min(matrix.length, 15);
+  for (let r = 0; r < maxScan; r++) {
+    const headers = (matrix[r] || []).map((v) => rawCellToString(v));
+    const detected = detectColumnMap(headers);
+    if (detected.nomor_porsi !== undefined) {
+      headerRowIdx = r;
+      colMap = detected;
+      break;
+    }
+  }
+
+  if (headerRowIdx === -1 || colMap.nomor_porsi === undefined) {
+    return null; // Sheet ini tidak punya kolom Kode Porsi / Nomor Porsi (misal sheet Ringkasan/Rekap)
+  }
+
+  // Cek apakah nama sheet sendiri merupakan nama Provinsi atau Kabupaten yang sah (sebagai fallback jika sel kosong)
+  const sheetProv = resolveProvinceFromName(sheetName);
+  const sheetKabProv = !sheetProv ? resolveProvinceFromKabupaten(sheetName) : null;
+  const sheetInferredProv = sheetProv ? sheetProv.label : sheetKabProv ? sheetKabProv.label : '';
+  const sheetInferredKab = sheetKabProv ? String(sheetName || '').trim() : '';
+
+  const headers = (matrix[headerRowIdx] || []).map((v) => rawCellToString(v));
   const records = [];
+
   for (let r = headerRowIdx + 1; r < matrix.length; r++) {
     const rowArr = matrix[r] || [];
     const getVal = (field) => {
@@ -172,19 +179,19 @@ function extractRobotStatusFallback(rowArr, colMap) {
     const nama = getVal('nama');
     const paspor = getVal('nomor_paspor');
 
-    // Lewati baris kosong total
     if (!porsi && !nama && !paspor) continue;
 
     const { status, keterangan, headerStatus, headerKeterangan } = extractRobotStatusFallback(rowArr, colMap);
 
     records.push({
       rowIndex: r + 1,
+      sheetName,
       kloter: getVal('kloter'),
       nomor_porsi: porsi,
       nama,
       nomor_paspor: paspor,
-      kabupaten: getVal('kabupaten'),
-      provinsi: getVal('provinsi'),
+      kabupaten: getVal('kabupaten') || sheetInferredKab,
+      provinsi: getVal('provinsi') || sheetInferredProv,
       petugas: getVal('petugas'),
       status,
       keterangan,
@@ -193,11 +200,115 @@ function extractRobotStatusFallback(rowArr, colMap) {
     });
   }
 
+  return { records, colMap, headers, headerRowIdx: headerRowIdx + 1 };
+}
+
+/**
+ * Multi-Sheet Smart Reader:
+ * Membaca SEMUA sheet yang memiliki kolom Kode Porsi / Nomor Porsi (.xlsx, .xls 97-2003, HTML-table .xls, .csv),
+ * melewati sheet ringkasan/rekap secara otomatis, dan menggabungkan Nomor Porsi yang sama lintas sheet
+ * (selalu mengambil baris dengan status paling lengkap, tanpa duplikasi!).
+ */
+async function readExcelFile(filePath, isCsv = false) {
+  const sheetMatrices = [];
+
+  try {
+    const wb = XLSX.readFile(filePath, {
+      raw: true,
+      cellDates: true,
+      codepage: 65001
+    });
+    if (!wb.SheetNames || wb.SheetNames.length === 0) {
+      throw new Error('File Excel tidak memiliki worksheet.');
+    }
+    for (const sn of wb.SheetNames) {
+      const ws = wb.Sheets[sn];
+      if (!ws) continue;
+      const matrix = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+      sheetMatrices.push({ name: sn, matrix });
+    }
+  } catch (xlsxErr) {
+    const workbook = new ExcelJS.Workbook();
+    if (isCsv || filePath.toLowerCase().endsWith('.csv')) {
+      await workbook.csv.readFile(filePath);
+    } else {
+      await workbook.xlsx.readFile(filePath);
+    }
+    if (!workbook.worksheets || workbook.worksheets.length === 0) throw xlsxErr;
+    for (const sheet of workbook.worksheets) {
+      const matrix = [];
+      for (let r = 1; r <= sheet.rowCount; r++) {
+        const row = sheet.getRow(r);
+        const arr = [];
+        row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          arr[colNumber - 1] = cellToString(cell.value);
+        });
+        matrix.push(arr);
+      }
+      sheetMatrices.push({ name: sheet.name, matrix });
+    }
+  }
+
+  const sheetsRead = [];
+  const skippedSheets = [];
+  const combinedHeaderSet = new Set();
+  const dedupedByPorsi = new Map();
+  const orderedRecords = [];
+  let firstColMap = {};
+  let firstHeaderRowIdx = 1;
+
+  for (const { name, matrix } of sheetMatrices) {
+    const parsed = extractRecordsFromMatrix(matrix, name);
+    if (!parsed) {
+      skippedSheets.push(name);
+      continue;
+    }
+
+    if (sheetsRead.length === 0) {
+      firstColMap = parsed.colMap;
+      firstHeaderRowIdx = parsed.headerRowIdx;
+    }
+    sheetsRead.push(name);
+    for (const h of parsed.headers) {
+      if (h) combinedHeaderSet.add(h);
+    }
+
+    // Jika hanya ada 1 sheet yang dibaca, pertahankan baris duplikat dalam sheet yang sama agar Pre-Check dapat melaporkannya.
+    // Jika multi-sheet (>1 sheet) dan Nomor Porsi yang sama muncul di sheet berbeda, gabungkan (merge) mengambil status paling lengkap!
+    for (const rec of parsed.records) {
+      let normPorsi = sanitizeNomorPorsi(rec.nomor_porsi);
+      if (/^\d{9}$/.test(normPorsi)) normPorsi = `0${normPorsi}`;
+
+      if (/^\d{10}$/.test(normPorsi) && dedupedByPorsi.has(normPorsi)) {
+        const prevRef = dedupedByPorsi.get(normPorsi);
+        if (prevRef.rec.sheetName !== name) {
+          // Muncul lagi di sheet berbeda -> gabungkan tanpa duplikat, ambil status paling lengkap!
+          const merged = mergeTwoRecords(prevRef.rec, rec);
+          orderedRecords[prevRef.idx] = merged;
+          prevRef.rec = merged;
+          continue;
+        }
+      }
+
+      const idx = orderedRecords.length;
+      orderedRecords.push(rec);
+      if (/^\d{10}$/.test(normPorsi) && !dedupedByPorsi.has(normPorsi)) {
+        dedupedByPorsi.set(normPorsi, { idx, rec });
+      }
+    }
+  }
+
+  if (sheetsRead.length === 0) {
+    throw new Error('Kolom "Kode Porsi" atau "Nomor Porsi" tidak ditemukan pada seluruh sheet di file Excel ini.');
+  }
+
   return {
-    records,
-    colMap,
-    headers: (matrix[headerRowIdx] || []).map((v) => rawCellToString(v)),
-    headerRowIdx: headerRowIdx + 1
+    records: orderedRecords,
+    colMap: firstColMap,
+    headers: Array.from(combinedHeaderSet),
+    headerRowIdx: firstHeaderRowIdx,
+    sheetsRead,
+    skippedSheets
   };
 }
 

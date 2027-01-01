@@ -133,7 +133,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
         try {
           const isCsv = file.originalname.toLowerCase().endsWith('.csv');
-          const { records, headers } = await readExcelFile(stagedPath, isCsv);
+          const { records, headers, sheetsRead = [], skippedSheets = [] } = await readExcelFile(stagedPath, isCsv);
           const detected = detectExcelFileType(headers, records);
           const targetRoute = mapDetectedToRoute(detected.type);
           const fileHash = sha256File(stagedPath);
@@ -145,6 +145,8 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
           const preview = {
             totalRows: records.length,
+            sheetsRead,
+            skippedSheets,
             provincesFound: [],
             // Smart Diff vs Database (menunjukkan data yang terlompati / akan melengkapi!)
             newToDb: 0,
