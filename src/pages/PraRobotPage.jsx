@@ -127,9 +127,9 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-lg font-bold text-slate-900">Pra-Robot: Import SISKOHAT &amp; Pembuat Paket Multi-PC</h1>
+        <h1 className="text-lg font-bold text-slate-900">Entry Data Master &amp; Pra-Robot (Multi-PC Batch)</h1>
         <p className="text-xs text-slate-500">
-          Otomatis saring duplikat &amp; Nomor Porsi bukan 10 digit sebelum keluar ke robot, lalu pecah &amp; kunci paket per PC.
+          Simpan dulu data mentah SISKOHAT sebagai Data Master (tidak wajib langsung export Pra-Robot), atau pecah menjadi paket Batch Excel per PC saat siap dijalankan.
         </p>
       </div>
 

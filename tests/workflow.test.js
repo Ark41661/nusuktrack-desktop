@@ -333,6 +333,59 @@ async function runTests() {
     assert.strictEqual(filtRes.status, 200, 'Export terfilter per Kabupaten harus berhasil');
     console.log('   OK: Bagi Rata [3,2,2,2,2] (1 Provinsi Multi-Kabupaten) & Export Terfilter lolos 100%!');
 
+    console.log('9. Menguji Smart Import (Auto-Scan & Auto-Route 3 jenis file sekaligus + pegang baris kosong sebagai Master)...');
+    const smartMasterPath = path.join(tmpRoot, 'SMART_MASTER_BALI.xlsx');
+    await createSampleExcel(
+      smartMasterPath,
+      ['No', 'Kode Porsi', 'Nama', 'NIK', 'Nomor Paspor', 'Propinsi', 'Kabupaten', 'Status Lunas'],
+      [[1, '1400001234', 'I WAYAN MASTER', '51010101', 'X5100001', 'BALI', 'KOTA DENPASAR', 'LUNAS']]
+    );
+
+    const smartRobotPartialPath = path.join(tmpRoot, 'SMART_ROBOT_PARSIAL.xlsx');
+    await createSampleExcel(
+      smartRobotPartialPath,
+      ['No', 'kloter', 'Kode Porsi', 'Nama', 'Nomor Paspor', 'Kabupaten', 'status', 'keterangan'],
+      [
+        [1, '', '1400002001', 'MADE SUDAH VALID', 'X5100002', 'KOTA DENPASAR', 'PASPOR VALID', 'Terbaca di percobaan 1 (JPEG 640x460) - 10 dtk'],
+        [2, '', '1400002002', 'NYOMAN BELUM JALAN', 'X5100003', 'KOTA DENPASAR', '', ''] // baris kosong harus dipegang di Data Master!
+      ]
+    );
+
+    const smartPerbPath = path.join(tmpRoot, 'SMART_PERBAIKAN_BALI.xlsx');
+    await createSampleExcel(
+      smartPerbPath,
+      ['no urut', 'Nomor Porsi', 'Nama', 'Nomor Paspor', 'Petugas', 'Provinsi', 'status'],
+      [[1, '1400003001', 'KETUT EDIT', 'X5100004', 'Dewa', 'BALI', 'Edit']]
+    );
+
+    const scanForm = new FormData();
+    for (const p of [smartMasterPath, smartRobotPartialPath, smartPerbPath]) {
+      scanForm.append('files', new Blob([fs.readFileSync(p)]), path.basename(p));
+    }
+    const scanRes = await fetch(`${baseUrl}/api/smart-import/scan`, { method: 'POST', body: scanForm }).then((r) => r.json());
+    assert.strictEqual(scanRes.ok, true);
+    assert.strictEqual(scanRes.scans.length, 3);
+    assert.strictEqual(scanRes.scans[0].targetRoute, 'MASTER_ENTRY', 'File SISKOHAT harus otomatis terdeteksi MASTER_ENTRY');
+    assert.strictEqual(scanRes.scans[1].targetRoute, 'PASCA_ROBOT', 'File hasil robot parsial harus otomatis terdeteksi PASCA_ROBOT');
+    assert.strictEqual(scanRes.scans[1].preview.belumAdaStatus, 1, 'Harus mendeteksi 1 baris kosong yang akan dipegang di Master');
+    assert.strictEqual(scanRes.scans[2].targetRoute, 'PERBAIKAN', 'File kolom Petugas harus otomatis terdeteksi PERBAIKAN');
+
+    // Commit ketiganya dalam 1 klik!
+    const commitRes = await fetch(`${baseUrl}/api/smart-import/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: scanRes.scans.map((s) => ({ scanId: s.scanId, targetRoute: s.targetRoute, tanggal: '2026-01-01' }))
+      })
+    }).then((r) => r.json());
+    assert.strictEqual(commitRes.ok, true);
+    assert.strictEqual(commitRes.results.every((r) => r.ok), true);
+
+    // Pastikan NYOMAN BELUM JALAN (baris kosong di file robot parsial) ikut tersimpan di Master sebagai BELUM_PROSES!
+    const auditNyoman = await fetch(`${baseUrl}/api/audit/1400002002/history`).then((r) => r.json());
+    assert.strictEqual(auditNyoman.jamaah.status_nusuk, 'BELUM_PROSES', 'Baris kosong di file hasil robot harus dipegang di Data Master');
+    console.log('   OK: Smart Auto-Scan & Auto-Route 3 tipe file + pegang Master otomatis lolos 100%!');
+
     console.log('\nSEMUA PENGUJIAN END-TO-END NUSUKTRACK DESKTOP BERHASIL!');
   } finally {
     server.close();

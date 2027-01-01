@@ -1,0 +1,529 @@
+/**
+ * Smart Import Engine (Auto-Scan & Auto-Route)
+ * Cukup drop 1 atau banyak file Excel (.xlsx / .xls 97-2003 / .csv):
+ * - Tahap 1 (/api/smart-import/scan): Deteksi otomatis tipe file (Entry Data Master / Hasil Pasca-Robot / Laporan Perbaikan) + preview statistik tanpa mengubah database.
+ * - Tahap 2 (/api/smart-import/commit): Proses tiap file ke jalur yang tepat (atau sesuai override user), otomatis memegang baris kosong sebagai Data Master, anti-duplikat, & arsip ke Vault.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const {
+  getProvinceByCode,
+  resolveProvinceFromName,
+  resolveProvinceFromKabupaten
+} = require('./wilayah');
+const {
+  sanitizeNomorPorsi,
+  validatePreCheck,
+  classifyRobotResult,
+  classifyPerbaikanStatus,
+  detectExcelFileType
+} = require('./parser');
+const { readExcelFile } = require('./excelService');
+
+function sha256File(filePath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+function normalizePetugasName(name) {
+  const clean = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  return clean
+    .split(' ')
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(' ');
+}
+
+function resolveWilayahSmart(rec, existing = null, fallbackProvCode = null) {
+  let provObj = resolveProvinceFromName(rec.provinsi);
+  let kabupaten = String(rec.kabupaten || '').trim();
+
+  if (!provObj && rec.provinsi) {
+    const inferredFromProvCol = resolveProvinceFromKabupaten(rec.provinsi);
+    if (inferredFromProvCol) {
+      provObj = inferredFromProvCol;
+      if (!kabupaten) kabupaten = String(rec.provinsi).trim();
+    }
+  }
+  if (!provObj && kabupaten) {
+    provObj = resolveProvinceFromKabupaten(kabupaten, fallbackProvCode);
+  }
+  if (!provObj && existing && existing.provinsi_code) {
+    provObj = getProvinceByCode(existing.provinsi_code);
+  }
+  if (!provObj && fallbackProvCode) {
+    provObj = getProvinceByCode(fallbackProvCode);
+  }
+
+  return {
+    provObj,
+    kabupaten: kabupaten || (existing ? existing.kabupaten : '')
+  };
+}
+
+function formatPerbaikanLabel(code) {
+  if (code === 'EDIT_PASPOR') return 'Edit Paspor / Perbaikan';
+  if (code === 'TOLAK_PASPOR') return 'Tolak Paspor (Upload Ulang Kanwil)';
+  if (code === 'TOLAK_VERIFIKASI') return 'Tolak Verifikasi';
+  if (code === 'PROSES_PERBAIKAN') return 'Proses Perbaikan';
+  return 'Belum Dibagi';
+}
+
+function mapDetectedToRoute(detectedType) {
+  if (detectedType === 'LAPORAN_PERBAIKAN') return 'PERBAIKAN';
+  if (detectedType === 'HASIL_ROBOT') return 'PASCA_ROBOT';
+  return 'MASTER_ENTRY';
+}
+
+function registerSmartImportRoutes(app, dbManager, upload) {
+  const scanStoreDir = path.join(dbManager.dataDir, 'smart-scans');
+  fs.mkdirSync(scanStoreDir, { recursive: true });
+  const pendingScans = new Map();
+
+  // ==================== 1. AUTO-SCAN PREVIEW ====================
+  app.post('/api/smart-import/scan', upload.array('files', 20), async (req, res) => {
+    const files = req.files || [];
+    if (files.length === 0) {
+      return res.status(400).json({ error: 'Pilih minimal 1 file Excel (.xlsx / .xls / .csv) untuk dipindai.' });
+    }
+
+    const scans = [];
+    try {
+      for (const file of files) {
+        const scanId = `scan_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        const stagedPath = path.join(scanStoreDir, `${scanId}_${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
+        fs.copyFileSync(file.path, stagedPath);
+        fs.unlinkSync(file.path);
+
+        try {
+          const isCsv = file.originalname.toLowerCase().endsWith('.csv');
+          const { records, headers } = await readExcelFile(stagedPath, isCsv);
+          const detected = detectExcelFileType(headers, records);
+          const targetRoute = mapDetectedToRoute(detected.type);
+          const fileHash = sha256File(stagedPath);
+          const existingVault = dbManager.get('SELECT * FROM import_vault WHERE file_hash = ?', [fileHash]);
+          const prevWasEmpty =
+            existingVault &&
+            Number(existingVault.inserted_rows || 0) === 0 &&
+            Number(existingVault.updated_rows || 0) === 0;
+
+          // Hitung preview statistik untuk membantu user memahami isi file
+          const preview = {
+            totalRows: records.length,
+            provincesFound: [],
+            // Master stats
+            validMaster: 0,
+            autoFix9Digit: 0,
+            formatErrors: 0,
+            // Robot stats
+            terima: 0,
+            tolak: 0,
+            gagal: 0,
+            tolakVerifikasi: 0,
+            belumAdaStatus: 0,
+            // Perbaikan stats
+            editPaspor: 0,
+            tolakPaspor: 0,
+            perbTolakVerif: 0,
+            petugasFound: []
+          };
+
+          const provSet = new Set();
+          const petugasSet = new Set();
+
+          for (const rec of records) {
+            const { provObj } = resolveWilayahSmart(rec, null, null);
+            if (provObj) provSet.add(provObj.label);
+
+            const pre = validatePreCheck(rec);
+            if (pre.valid) {
+              preview.validMaster++;
+              if (pre.autoPaddedZero) preview.autoFix9Digit++;
+            } else {
+              preview.formatErrors++;
+            }
+
+            const rClass = classifyRobotResult(rec.status, rec.keterangan);
+            if (rClass.status_nusuk === 'TERIMA_NUSUK') preview.terima++;
+            else if (rClass.status_nusuk === 'TOLAK_NUSUK') preview.tolak++;
+            else if (rClass.status_nusuk === 'GAGAL_CEK') preview.gagal++;
+            else if (rClass.status_nusuk === 'TOLAK_VERIFIKASI') preview.tolakVerifikasi++;
+            else preview.belumAdaStatus++;
+
+            const aksiStatus = rec.header_status !== undefined ? rec.header_status : rec.status;
+            const aksiKet = rec.header_keterangan !== undefined ? rec.header_keterangan : rec.keterangan;
+            const pClass = classifyPerbaikanStatus(aksiStatus, aksiKet);
+            if (pClass === 'EDIT_PASPOR') preview.editPaspor++;
+            else if (pClass === 'TOLAK_PASPOR') preview.tolakPaspor++;
+            else if (pClass === 'TOLAK_VERIFIKASI') preview.perbTolakVerif++;
+
+            if (rec.petugas) {
+              const pName = normalizePetugasName(rec.petugas);
+              if (pName) petugasSet.add(pName);
+            }
+          }
+
+          preview.provincesFound = Array.from(provSet).slice(0, 6);
+          preview.petugasFound = Array.from(petugasSet).slice(0, 10);
+
+          pendingScans.set(scanId, {
+            scanId,
+            stagedPath,
+            originalFilename: file.originalname,
+            fileHash,
+            isCsv,
+            createdAt: Date.now()
+          });
+
+          scans.push({
+            scanId,
+            filename: file.originalname,
+            detectedType: detected.type,
+            targetRoute,
+            reason: detected.reason,
+            alreadyInVault: Boolean(existingVault && !prevWasEmpty),
+            existingImportedAt: existingVault?.imported_at || null,
+            preview
+          });
+        } catch (parseErr) {
+          if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
+          scans.push({
+            scanId: null,
+            filename: file.originalname,
+            error: parseErr.message
+          });
+        }
+      }
+
+      res.json({ ok: true, scans });
+    } catch (err) {
+      for (const f of files) {
+        if (f && fs.existsSync(f.path)) fs.unlinkSync(f.path);
+      }
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // ==================== 2. COMMIT AUTO-ROUTE ====================
+  app.post('/api/smart-import/commit', async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (items.length === 0) {
+      return res.status(400).json({ error: 'Tidak ada file yang dipilih untuk diproses.' });
+    }
+
+    const results = [];
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+
+    try {
+      for (const item of items) {
+        const meta = pendingScans.get(item.scanId);
+        if (!meta || !fs.existsSync(meta.stagedPath)) {
+          results.push({ scanId: item.scanId, ok: false, error: 'File scan sudah kadaluarsa, silakan scan ulang.' });
+          continue;
+        }
+
+        const route = item.targetRoute || 'MASTER_ENTRY';
+        const fallbackProvCode = item.provinsi_code ? Number(item.provinsi_code) : null;
+        const tanggalKerja = item.tanggal || today;
+        const allowDuplicate = Boolean(item.allow_duplicate_file);
+
+        const existingVault = dbManager.get('SELECT * FROM import_vault WHERE file_hash = ?', [meta.fileHash]);
+        const prevWasEmpty =
+          existingVault &&
+          Number(existingVault.inserted_rows || 0) === 0 &&
+          Number(existingVault.updated_rows || 0) === 0;
+
+        if (existingVault && !allowDuplicate && !prevWasEmpty && route !== 'PERBAIKAN') {
+          results.push({
+            scanId: item.scanId,
+            filename: meta.originalFilename,
+            targetRoute: route,
+            ok: false,
+            duplicateFile: true,
+            error: `File persis sama sudah pernah di-import pada ${existingVault.imported_at}. Centang "Import Ulang" bila tetap ingin memproses.`
+          });
+          continue;
+        }
+
+        const { records } = await readExcelFile(meta.stagedPath, meta.isCsv);
+        const tipeImport = route === 'PERBAIKAN' ? 'HASIL_PERBAIKAN' : route === 'PASCA_ROBOT' ? 'HASIL_ROBOT' : 'SISKOHAT';
+        const storedFilename = `${today}_${tipeImport}_${Date.now()}_${meta.originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const storedPath = path.join(dbManager.vaultDir, storedFilename);
+        fs.copyFileSync(meta.stagedPath, storedPath);
+
+        const effectiveHash = existingVault ? `${meta.fileHash}_${Date.now()}` : meta.fileHash;
+        dbManager.run(
+          `INSERT INTO import_vault (file_hash, original_filename, stored_filename, stored_path, tipe_import, total_rows, aktor, imported_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'Smart Import', ?)`,
+          [effectiveHash, meta.originalFilename, storedFilename, storedPath, tipeImport, records.length, now]
+        );
+        const vaultId = dbManager.get('SELECT id FROM import_vault WHERE file_hash = ?', [effectiveHash]).id;
+
+        if (route === 'MASTER_ENTRY') {
+          let inserted = 0;
+          let duplicateSkipped = 0;
+          let formatErrors = 0;
+          let autoFixed9Digit = 0;
+          const seen = new Set();
+
+          for (const rec of records) {
+            const check = validatePreCheck(rec);
+            const { provObj, kabupaten } = resolveWilayahSmart(rec, null, fallbackProvCode);
+
+            if (!check.valid) {
+              formatErrors++;
+              dbManager.run(
+                `INSERT INTO precheck_errors (vault_id, row_index, raw_porsi, nama, nomor_paspor, kabupaten, provinsi_label, alasan, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [vaultId, rec.rowIndex, rec.nomor_porsi, rec.nama, rec.nomor_paspor, kabupaten, provObj ? provObj.label : '', check.errors.join('; '), now]
+              );
+              continue;
+            }
+            if (check.autoPaddedZero) autoFixed9Digit++;
+            const porsi = check.nomor_porsi;
+            if (seen.has(porsi)) { duplicateSkipped++; continue; }
+            seen.add(porsi);
+
+            const existing = dbManager.get('SELECT nomor_porsi FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
+            if (existing) { duplicateSkipped++; continue; }
+
+            dbManager.run(
+              `INSERT INTO master_jamaah (
+                nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
+                status_nusuk, status_perbaikan, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 'BELUM_PROSES', 'NONE', ?, ?)`,
+              [porsi, rec.kloter || '', rec.nama, rec.nomor_paspor, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, now, now]
+            );
+            dbManager.run(
+              `INSERT INTO status_history (nomor_porsi, jalur, status_lama, status_baru, sumber, keterangan, aktor, vault_id, created_at)
+               VALUES (?, 'NUSUK', '', 'BELUM_PROSES', 'IMPORT_SISKOHAT', ?, 'Smart Import', ?, ?)`,
+              [porsi, `Entry Master dari ${meta.originalFilename}`, vaultId, now]
+            );
+            inserted++;
+          }
+
+          dbManager.run(`UPDATE import_vault SET inserted_rows = ?, skipped_rows = ?, error_rows = ? WHERE id = ?`, [inserted, duplicateSkipped, formatErrors, vaultId]);
+          results.push({
+            scanId: item.scanId,
+            filename: meta.originalFilename,
+            targetRoute: route,
+            ok: true,
+            vaultId,
+            summaryText: `Entry Data Master: ${inserted} data baru dipegang (${autoFixed9Digit} auto-fix 9→10 digit), ${duplicateSkipped} duplikat dilewati, ${formatErrors} error format.`,
+            stats: { inserted, autoFixed9Digit, duplicateSkipped, formatErrors }
+          });
+        } else if (route === 'PASCA_ROBOT') {
+          const st = { terima: 0, tolak: 0, gagal: 0, tolakVerifikasi: 0, heldAsMaster: 0, protectedFinal: 0, inserted: 0, updated: 0 };
+
+          for (const rec of records) {
+            let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
+            if (!porsi) continue;
+            if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
+
+            const parsed = classifyRobotResult(rec.status, rec.keterangan);
+            const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
+            const { provObj, kabupaten } = resolveWilayahSmart(rec, existing, fallbackProvCode);
+
+            // Jika baris belum selesai dijalankan robot (kosong), tetap pegang di Data Master jika belum ada!
+            if (parsed.status_nusuk === 'UNKNOWN') {
+              if (!existing && /^\d{10}$/.test(porsi)) {
+                dbManager.run(
+                  `INSERT INTO master_jamaah (
+                    nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
+                    status_nusuk, status_perbaikan, created_at, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, 'BELUM_PROSES', 'NONE', ?, ?)`,
+                  [porsi, rec.kloter || '', rec.nama || '(Tanpa Nama)', rec.nomor_paspor || '', provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, now, now]
+                );
+                st.heldAsMaster++;
+                st.inserted++;
+              }
+              continue;
+            }
+
+            if (existing && existing.is_locked_terima === 1 && parsed.status_nusuk !== 'TERIMA_NUSUK') {
+              st.protectedFinal++;
+              continue;
+            }
+
+            let terimaSource = existing ? existing.terima_source : '';
+            let terimaDate = existing ? existing.terima_date : '';
+            if (parsed.status_nusuk === 'TERIMA_NUSUK' && (!existing || existing.status_nusuk !== 'TERIMA_NUSUK')) {
+              terimaDate = today;
+              if (existing && existing.status_perbaikan === 'EDIT_PASPOR') terimaSource = 'PERBAIKAN';
+              else if (existing && (existing.status_nusuk === 'GAGAL_CEK' || existing.retry_count > 0)) terimaSource = 'RETRY';
+              else terimaSource = 'AWAL';
+            }
+
+            let nextPerbaikan = existing ? existing.status_perbaikan : 'NONE';
+            if (parsed.status_nusuk === 'TOLAK_NUSUK' && (!existing || nextPerbaikan === 'NONE' || nextPerbaikan === 'EDIT_PASPOR')) {
+              nextPerbaikan = 'BELUM_DIBAGI';
+            } else if (parsed.status_nusuk === 'TOLAK_VERIFIKASI') {
+              nextPerbaikan = 'TOLAK_VERIFIKASI';
+            }
+
+            const nextRetry = (existing ? Number(existing.retry_count || 0) : 0) + (parsed.status_nusuk === 'GAGAL_CEK' ? 1 : 0);
+            const nextLocked = parsed.status_nusuk === 'TERIMA_NUSUK' ? 1 : existing ? existing.is_locked_terima : 0;
+
+            if (!existing) {
+              dbManager.run(
+                `INSERT INTO master_jamaah (
+                  nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
+                  status_nusuk, status_perbaikan, last_error_code, last_keterangan, last_raw_status,
+                  retry_count, is_locked_terima, terima_source, terima_date, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                  porsi, rec.kloter || '', rec.nama || '(Tanpa Nama)', rec.nomor_paspor || '',
+                  provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten,
+                  parsed.status_nusuk, nextPerbaikan, parsed.error_code || '', rec.keterangan || '', rec.status || '',
+                  nextRetry, nextLocked, terimaSource, terimaDate, now, now
+                ]
+              );
+              st.inserted++;
+            } else {
+              dbManager.run(
+                `UPDATE master_jamaah SET
+                  kloter = COALESCE(NULLIF(?, ''), kloter),
+                  nama = COALESCE(NULLIF(?, ''), nama),
+                  nomor_paspor = COALESCE(NULLIF(?, ''), nomor_paspor),
+                  provinsi_code = CASE WHEN ? > 0 THEN ? ELSE provinsi_code END,
+                  provinsi_label = COALESCE(NULLIF(?, ''), provinsi_label),
+                  kabupaten = COALESCE(NULLIF(?, ''), kabupaten),
+                  status_nusuk = ?, status_perbaikan = ?, last_error_code = ?, last_keterangan = ?, last_raw_status = ?,
+                  retry_count = ?, is_locked_terima = ?, terima_source = ?, terima_date = ?, updated_at = ?
+                 WHERE nomor_porsi = ?`,
+                [
+                  rec.kloter || '', rec.nama || '', rec.nomor_paspor || '',
+                  provObj ? provObj.code : 0, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten,
+                  parsed.status_nusuk, nextPerbaikan, parsed.error_code || '', rec.keterangan || '', rec.status || '',
+                  nextRetry, nextLocked, terimaSource, terimaDate, now, porsi
+                ]
+              );
+              st.updated++;
+            }
+
+            dbManager.run(
+              `INSERT INTO status_history (nomor_porsi, jalur, status_lama, status_baru, sumber, keterangan, aktor, vault_id, created_at)
+               VALUES (?, 'NUSUK', ?, ?, ?, ?, 'Smart Import', ?, ?)`,
+              [porsi, existing ? existing.status_nusuk : '', parsed.status_nusuk, terimaSource || 'HASIL_ROBOT', `${rec.status} — ${rec.keterangan}`.trim(), vaultId, now]
+            );
+
+            if (parsed.status_nusuk === 'TERIMA_NUSUK') st.terima++;
+            else if (parsed.status_nusuk === 'TOLAK_NUSUK') st.tolak++;
+            else if (parsed.status_nusuk === 'GAGAL_CEK') st.gagal++;
+            else if (parsed.status_nusuk === 'TOLAK_VERIFIKASI') st.tolakVerifikasi++;
+          }
+
+          dbManager.run(
+            `UPDATE import_vault SET inserted_rows = ?, updated_rows = ?, protected_rows = ? WHERE id = ?`,
+            [st.inserted, st.updated, st.protectedFinal, vaultId]
+          );
+          results.push({
+            scanId: item.scanId,
+            filename: meta.originalFilename,
+            targetRoute: route,
+            ok: true,
+            vaultId,
+            summaryText: `Pasca-Robot: ${st.terima} Terima, ${st.tolak} Tolak, ${st.gagal} Gagal Cek, ${st.tolakVerifikasi} Tolak Verif (+ ${st.heldAsMaster} baris kosong disimpan ke Data Master).`,
+            stats: st
+          });
+        } else if (route === 'PERBAIKAN') {
+          const autoSyncVerif = dbManager.getSetting('auto_sync_tolak_verifikasi', 'true') === 'true';
+          const st = { editPaspor: 0, tolakPaspor: 0, tolakVerifikasi: 0, newlyInserted: 0, skipped: 0 };
+          const petugasSet = new Set(JSON.parse(dbManager.getSetting('petugas_list', '[]')));
+
+          for (const rec of records) {
+            let porsi = sanitizeNomorPorsi(rec.nomor_porsi);
+            if (!porsi) continue;
+            if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
+
+            const aksiStatus = rec.header_status !== undefined ? rec.header_status : rec.status;
+            const aksiKet = rec.header_keterangan !== undefined ? rec.header_keterangan : rec.keterangan;
+            const statusHasil = classifyPerbaikanStatus(aksiStatus, aksiKet);
+            if (statusHasil === 'PROSES_PERBAIKAN') { st.skipped++; continue; }
+
+            const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
+            const { provObj, kabupaten } = resolveWilayahSmart(rec, existing, fallbackProvCode);
+            const petugas = normalizePetugasName(rec.petugas || (existing ? existing.assigned_petugas : '') || 'Tim Perbaikan') || 'Tim Perbaikan';
+            if (petugas !== 'Tim Perbaikan') petugasSet.add(petugas);
+            const catatanHasil = aksiKet || aksiStatus || formatPerbaikanLabel(statusHasil);
+
+            let nextNusuk = existing ? existing.status_nusuk : 'TOLAK_NUSUK';
+            if (statusHasil === 'TOLAK_VERIFIKASI' && autoSyncVerif && (!existing || existing.is_locked_terima !== 1)) {
+              nextNusuk = 'TOLAK_VERIFIKASI';
+            }
+
+            if (!existing) {
+              dbManager.run(
+                `INSERT INTO master_jamaah (
+                  nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
+                  status_nusuk, status_perbaikan, assigned_petugas, assigned_date, perbaikan_date,
+                  last_keterangan, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [porsi, rec.kloter || '', rec.nama || '(Tanpa Nama)', rec.nomor_paspor || '', provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, nextNusuk, statusHasil, petugas, tanggalKerja, tanggalKerja, catatanHasil, now, now]
+              );
+              st.newlyInserted++;
+            } else {
+              dbManager.run(
+                `UPDATE master_jamaah SET
+                  provinsi_code = CASE WHEN ? > 0 THEN ? ELSE provinsi_code END,
+                  provinsi_label = COALESCE(NULLIF(?, ''), provinsi_label),
+                  kabupaten = COALESCE(NULLIF(?, ''), kabupaten),
+                  status_perbaikan = ?, status_nusuk = ?, assigned_petugas = ?, perbaikan_date = ?,
+                  last_keterangan = CASE WHEN ? != '' THEN ? ELSE last_keterangan END, updated_at = ?
+                 WHERE nomor_porsi = ?`,
+                [provObj ? provObj.code : 0, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, statusHasil, nextNusuk, petugas, tanggalKerja, catatanHasil, catatanHasil, now, porsi]
+              );
+            }
+
+            dbManager.run('DELETE FROM perbaikan_logs WHERE nomor_porsi = ? AND tanggal_kerja = ?', [porsi, tanggalKerja]);
+            dbManager.run(
+              `INSERT INTO perbaikan_logs (nomor_porsi, petugas, provinsi_code, provinsi_label, kabupaten, status_hasil, keterangan, tanggal_kerja, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [porsi, petugas, provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, statusHasil, catatanHasil, tanggalKerja, now]
+            );
+            dbManager.run(
+              `INSERT INTO status_history (nomor_porsi, jalur, status_lama, status_baru, sumber, keterangan, aktor, vault_id, created_at)
+               VALUES (?, 'PERBAIKAN', ?, ?, 'IMPORT_PERBAIKAN', ?, ?, ?, ?)`,
+              [porsi, existing ? existing.status_perbaikan : '', statusHasil, catatanHasil, petugas, vaultId, now]
+            );
+
+            if (statusHasil === 'EDIT_PASPOR') st.editPaspor++;
+            else if (statusHasil === 'TOLAK_PASPOR') st.tolakPaspor++;
+            else if (statusHasil === 'TOLAK_VERIFIKASI') st.tolakVerifikasi++;
+          }
+
+          dbManager.setSetting('petugas_list', JSON.stringify(Array.from(petugasSet)));
+          dbManager.run(
+            `UPDATE import_vault SET inserted_rows = ?, updated_rows = ?, skipped_rows = ? WHERE id = ?`,
+            [st.newlyInserted, st.editPaspor + st.tolakPaspor + st.tolakVerifikasi, st.skipped, vaultId]
+          );
+          results.push({
+            scanId: item.scanId,
+            filename: meta.originalFilename,
+            targetRoute: route,
+            ok: true,
+            vaultId,
+            summaryText: `Laporan Perbaikan: ${st.editPaspor} Edit Paspor, ${st.tolakPaspor} Tolak Paspor (Kanwil), ${st.tolakVerifikasi} Tolak Verifikasi.`,
+            stats: st
+          });
+        }
+
+        // Bersihkan file temp staged
+        if (fs.existsSync(meta.stagedPath)) fs.unlinkSync(meta.stagedPath);
+        pendingScans.delete(item.scanId);
+      }
+
+      dbManager.save();
+      res.json({ ok: true, results });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+}
+
+module.exports = { registerSmartImportRoutes };

@@ -12,9 +12,11 @@ import {
   Download,
   CheckCircle2,
   AlertTriangle,
+  Sparkles,
   X
 } from 'lucide-react';
 import { apiGet, setApiBaseUrl } from './api';
+import SmartImportPage from './pages/SmartImportPage';
 import DashboardPage from './pages/DashboardPage';
 import PraRobotPage from './pages/PraRobotPage';
 import PascaRobotPage from './pages/PascaRobotPage';
@@ -112,8 +114,9 @@ export default function App() {
   const triggerRefresh = () => setRefreshTick((t) => t + 1);
 
   const navItems = [
+    { id: 'smartimport', label: 'Import Pintar (Auto)', icon: Sparkles, roles: ['admin', 'koordinator'] },
     { id: 'dashboard', label: '1. Rekap Provinsi', icon: LayoutDashboard, roles: ['admin', 'koordinator'] },
-    { id: 'prarobot', label: '2. Pra-Robot & Batch', icon: FileSpreadsheet, roles: ['admin'] },
+    { id: 'prarobot', label: '2. Data Master & Pra-Robot', icon: FileSpreadsheet, roles: ['admin'] },
     { id: 'pascarobot', label: '3. Pasca-Robot', icon: UploadCloud, roles: ['admin'] },
     { id: 'perbaikan', label: '4. Tim Perbaikan', icon: Wrench, roles: ['admin', 'koordinator'] },
     { id: 'arsip', label: '5. Brankas & Audit', icon: Archive, roles: ['admin', 'koordinator'] },
@@ -355,6 +358,14 @@ export default function App() {
             </div>
           )}
 
+          {activeTab === 'smartimport' && (
+            <SmartImportPage
+              provinces={provinces}
+              showToast={showToast}
+              onDataChanged={triggerRefresh}
+              onNavigate={setActiveTab}
+            />
+          )}
           {activeTab === 'dashboard' && (
             <DashboardPage
               refreshTick={refreshTick}

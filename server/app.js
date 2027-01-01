@@ -36,6 +36,7 @@ const {
   buildFilteredJamaahWorkbook,
   buildFairAssignWorkbook
 } = require('./excelService');
+const { registerSmartImportRoutes } = require('./smartImport');
 
 function sha256File(filePath) {
   const hash = crypto.createHash('sha256');
@@ -815,18 +816,26 @@ function createServerApp(dbManager, options = {}) {
           if (/^\d{9}$/.test(porsi)) porsi = `0${porsi}`;
 
           const parsed = classifyRobotResult(rec.status, rec.keterangan);
+          const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
+          const { provObj, kabupaten } = resolveWilayahSmart(rec, existing, fallbackProvCode);
+
           if (parsed.status_nusuk === 'UNKNOWN') {
+            // Baris belum sempat dijalankan robot -> tetap simpan ke Data Master jika belum ada!
+            if (!existing && /^\d{10}$/.test(porsi)) {
+              dbManager.run(
+                `INSERT INTO master_jamaah (
+                  nomor_porsi, kloter, nama, nomor_paspor, provinsi_code, provinsi_label, kabupaten,
+                  status_nusuk, status_perbaikan, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'BELUM_PROSES', 'NONE', ?, ?)`,
+                [porsi, rec.kloter || '', rec.nama || '(Tanpa Nama)', rec.nomor_paspor || '', provObj ? provObj.code : 0, provObj ? provObj.label : '', kabupaten, now, now]
+              );
+              fileStats.inserted++;
+              aggregate.newlyInserted++;
+            }
             fileStats.unknown++;
             aggregate.unknown++;
             continue;
           }
-
-          const existing = dbManager.get('SELECT * FROM master_jamaah WHERE nomor_porsi = ?', [porsi]);
-          const provObj =
-            resolveProvinceFromName(rec.provinsi) ||
-            resolveProvinceFromKabupaten(rec.kabupaten, fallbackProvCode) ||
-            (existing && existing.provinsi_code ? getProvinceByCode(existing.provinsi_code) : null) ||
-            (fallbackProvCode ? getProvinceByCode(fallbackProvCode) : null);
 
           // Proteksi status final TERIMA_NUSUK (anti timpa mundur!)
           if (existing && existing.is_locked_terima === 1 && parsed.status_nusuk !== 'TERIMA_NUSUK') {
@@ -1799,6 +1808,9 @@ function createServerApp(dbManager, options = {}) {
       res.status(500).json({ error: err.message });
     }
   });
+
+  // Daftarkan rute Smart Import (Auto-Scan & Auto-Route)
+  registerSmartImportRoutes(app, dbManager, upload);
 
   return app;
 }

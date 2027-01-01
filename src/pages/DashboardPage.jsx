@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Download, Search, CheckCircle2, ArrowRight } from 'lucide-react';
+import { Download, Search, CheckCircle2, ArrowRight, Sparkles } from 'lucide-react';
 import { apiGet, apiPostJson, downloadFileFromApi } from '../api';
 
 export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
@@ -123,6 +123,13 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
             />
           </div>
           <button
+            onClick={() => onNavigate('smartimport')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold shadow-sm"
+          >
+            <Sparkles className="w-4 h-4 text-emerald-400" />
+            Import Pintar
+          </button>
+          <button
             disabled={exporting}
             onClick={handleExportRekap}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold shadow-sm disabled:opacity-50"
@@ -140,8 +147,9 @@ export default function DashboardPage({ refreshTick, showToast, onNavigate }) {
           <div className="text-2xl font-bold font-mono text-slate-900 mt-1">
             {t.data_masuk.toLocaleString('id-ID')}
           </div>
-          <div className="text-xs text-slate-400 mt-1">
-            Belum proses: {(t.belum_proses || 0).toLocaleString('id-ID')}
+          <div className="text-xs text-slate-500 mt-1">
+            Master dipegang: <strong>{(t.total_master || 0).toLocaleString('id-ID')}</strong> &bull; Sisa:{' '}
+            {(t.belum_proses || 0).toLocaleString('id-ID')}
           </div>
         </div>
         <div className="bg-white border border-emerald-200 rounded-xl p-3.5 shadow-sm">
