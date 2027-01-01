@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const initSqlJs = require('sql.js');
-const { PROVINCES } = require('./wilayah');
+const { PROVINCES, resolveProvinceFromKabupaten, resolveProvinceFromPorsiPrefix } = require('./wilayah');
 
 class DatabaseManager {
   constructor(dataDir) {
@@ -42,8 +42,48 @@ class DatabaseManager {
     }
 
     this.runMigrations();
+    this.repairMissingProvinces();
     this.save();
     return this;
+  }
+
+  /**
+   * Memperbaiki otomatis baris lama yang provinsi_code = 0 menggunakan kamus kabupaten/singkatan
+   * (misal JAKPUS/JAKSEL) atau fallback 2 digit awal Nomor Porsi SISKOHAT.
+   */
+  repairMissingProvinces() {
+    const missingMaster = this.all('SELECT nomor_porsi, kabupaten FROM master_jamaah WHERE provinsi_code = 0');
+    let fixed = 0;
+    for (const r of missingMaster) {
+      const provObj =
+        resolveProvinceFromKabupaten(r.kabupaten) ||
+        resolveProvinceFromPorsiPrefix(r.nomor_porsi);
+      if (provObj && provObj.code > 0) {
+        this.run('UPDATE master_jamaah SET provinsi_code = ?, provinsi_label = ? WHERE nomor_porsi = ?', [
+          provObj.code,
+          provObj.label,
+          r.nomor_porsi
+        ]);
+        fixed++;
+      }
+    }
+
+    const missingLogs = this.all('SELECT id, nomor_porsi, kabupaten FROM perbaikan_logs WHERE provinsi_code = 0');
+    for (const l of missingLogs) {
+      const m = this.get('SELECT provinsi_code, provinsi_label FROM master_jamaah WHERE nomor_porsi = ?', [l.nomor_porsi]);
+      const provObj =
+        (m && Number(m.provinsi_code) > 0 ? { code: Number(m.provinsi_code), label: m.provinsi_label } : null) ||
+        resolveProvinceFromKabupaten(l.kabupaten) ||
+        resolveProvinceFromPorsiPrefix(l.nomor_porsi);
+      if (provObj && provObj.code > 0) {
+        this.run('UPDATE perbaikan_logs SET provinsi_code = ?, provinsi_label = ? WHERE id = ?', [
+          provObj.code,
+          provObj.label,
+          l.id
+        ]);
+      }
+    }
+    return fixed;
   }
 
   runMigrations() {

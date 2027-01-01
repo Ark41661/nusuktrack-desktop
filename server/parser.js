@@ -228,7 +228,11 @@ function detectColumnMap(headers) {
       map.petugas = index;
     } else if (h === 'STATUS' || h === 'STATUS ROBOT' || h === 'STATUS HARIAN') {
       map.status = index;
-    } else if (h === 'KETERANGAN' || h === 'CATATAN' || h === 'KET') {
+    } else if (
+      (h === 'KETERANGAN' || h === 'CATATAN' || h === 'KET') &&
+      h !== 'KETERANGAN_ROBOT' &&
+      h !== 'KETERANGAN ROBOT'
+    ) {
       map.keterangan = index;
     } else if (h === 'NIK') {
       map.nik = index;
@@ -307,11 +311,11 @@ function detectExcelFileType(headers = [], records = []) {
     };
   }
 
-  // 2. File Laporan Perbaikan (punya kolom Petugas atau aksi Edit/Upload Ulang/Tolak Holo di kolom header)
-  if (hasPetugasCol && (perbaikanMatchCount > 0 || robotMatchCount === 0)) {
+  // 2. File Laporan / Tugas Tim Perbaikan (punya kolom Petugas atau aksi Edit/Upload Ulang/Tolak Holo di kolom header)
+  if (hasPetugasCol) {
     return {
       type: 'LAPORAN_PERBAIKAN',
-      reason: 'Terdeteksi kolom "Petugas" dan status kerja Tim Perbaikan Paspor (Edit / Upload Ulang / Tolak).'
+      reason: 'Terdeteksi kolom "Petugas" (file tugas / laporan kerja Tim Perbaikan Paspor).'
     };
   }
   if (perbaikanMatchCount > 0 && perbaikanMatchCount >= robotMatchCount) {

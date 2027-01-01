@@ -12,6 +12,7 @@ export default function PerbaikanPage({ provinces, refreshTick, showToast, onDat
     dailyTotals: { all_data: 0, edit_paspor: 0, tolak_paspor: 0, tolak_verifikasi: 0 },
     rekapPetugas: [],
     rekapPerProvinsi: [],
+    inProgressByProvince: [],
     bebanHarianPetugas: [],
     detailRows: [],
     petugasList: []
@@ -203,6 +204,30 @@ export default function PerbaikanPage({ provinces, refreshTick, showToast, onDat
     try {
       const fname = await downloadFileFromApi('/api/perbaikan/export-kanwil', 'DAFTAR_TOLAK_PASPOR_KANWIL.xlsx');
       showToast(`Daftar Tolak Paspor untuk Kanwil berhasil diunduh: ${fname}`);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleUnassignProvince = async (provCode, provLabel) => {
+    try {
+      const res = await apiPostJson('/api/perbaikan/unassign-province', { provinsi_code: provCode });
+      showToast(`${res.returnedCount} data ${provLabel} dikembalikan ke antrean untuk dibagi ulang.`);
+      onDataChanged();
+      await loadOverview();
+      await loadProvinceQueue(provCode);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDownloadAssignedProvince = async (provCode, provLabel) => {
+    try {
+      const fname = await downloadFileFromApi(
+        `/api/perbaikan/export-assigned?provinsi_code=${provCode}`,
+        `TUGAS_${provLabel}.xlsx`
+      );
+      showToast(`File tugas ${provLabel} berhasil diunduh ulang: ${fname}`);
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -469,6 +494,48 @@ export default function PerbaikanPage({ provinces, refreshTick, showToast, onDat
               </div>
             )}
           </div>
+
+          {/* Sedang Dikerjakan (Menunggu Hasil Petugas) */}
+          {(data.inProgressByProvince || []).length > 0 && (
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="font-bold text-sm text-slate-800 flex items-center">
+                Sedang Dikerjakan Petugas
+                <InfoTip
+                  text="Provinsi yang sudah dibagikan namun kolom status di file tugasnya belum diisi Edit / Tolak Paspor. Anda bisa mengunduh ulang file tugas atau mengembalikannya ke antrean untuk dibagi ulang ke petugas lain."
+                  align="right"
+                />
+              </div>
+              <div className="space-y-2">
+                {data.inProgressByProvince.map((ip) => (
+                  <div key={ip.provinsi_code} className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+                    <div className="flex justify-between items-center font-semibold text-slate-800">
+                      <span>{ip.provinsi_label}</span>
+                      <span className="tabular-nums text-amber-700">{ip.total_sedang_dikerjakan} data</span>
+                    </div>
+                    {ip.petugas_list && (
+                      <div className="text-[11px] text-slate-500 truncate" title={ip.petugas_list}>
+                        Petugas: {ip.petugas_list.split(',').join(', ')}
+                      </div>
+                    )}
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={() => handleDownloadAssignedProvince(ip.provinsi_code, ip.provinsi_label)}
+                        className="flex-1 py-1.5 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold"
+                      >
+                        Unduh Tugas
+                      </button>
+                      <button
+                        onClick={() => handleUnassignProvince(ip.provinsi_code, ip.provinsi_label)}
+                        className="flex-1 py-1.5 px-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+                      >
+                        Bagi Ulang
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <div className="font-bold text-sm text-slate-800 flex items-center">

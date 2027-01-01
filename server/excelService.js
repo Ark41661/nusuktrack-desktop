@@ -65,8 +65,10 @@ function extractRobotStatusFallback(rowArr, colMap) {
 
   const hasKnownStatus = ROBOT_STATUS_PATTERN.test(status);
   if (!hasKnownStatus) {
+    // Catatan: jangan masukkan colMap.keterangan ke reservedCols agar file seperti BANTEEN_ALL
+    // (yang menaruh 'GAGAL CEK' / 'PASPOR VALID' di kolom 'keterangan' dan alasannya di kolom sebelahnya) ikut terbaca!
     const reservedCols = new Set(
-      [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas, colMap.status, colMap.keterangan].filter(
+      [colMap.nomor_porsi, colMap.kloter, colMap.nama, colMap.nomor_paspor, colMap.kabupaten, colMap.provinsi, colMap.petugas, colMap.status].filter(
         (v) => v !== undefined
       )
     );
@@ -77,7 +79,9 @@ function extractRobotStatusFallback(rowArr, colMap) {
       if (ROBOT_STATUS_PATTERN.test(cellVal)) {
         status = cellVal;
         const nextVal = c + 1 < rowArr.length ? rawCellToString(rowArr[c + 1]) : '';
-        if (nextVal && !headerKeterangan) keterangan = nextVal;
+        if (nextVal && (!headerKeterangan || c === colMap.keterangan)) {
+          keterangan = nextVal;
+        }
         break;
       }
     }
@@ -300,6 +304,9 @@ async function readExcelFile(filePath, isCsv = false) {
 
   if (sheetsRead.length === 0) {
     throw new Error('Kolom "Kode Porsi" atau "Nomor Porsi" tidak ditemukan pada seluruh sheet di file Excel ini.');
+  }
+  if (orderedRecords.length === 0) {
+    throw new Error('File Excel ini tidak berisi baris data jamaah (kosong atau hanya file rekap).');
   }
 
   return {

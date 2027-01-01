@@ -1178,6 +1178,19 @@ function createServerApp(dbManager, options = {}) {
       }
       const bebanHarianPetugas = Array.from(bebanMap.values()).sort((a, b) => b.total - a.total);
 
+      // Provinsi yang saat ini sedang dalam proses pengerjaan petugas (PROSES_PERBAIKAN)
+      const inProgressByProvince = dbManager.all(`
+        SELECT
+          provinsi_code,
+          COALESCE(NULLIF(provinsi_label, ''), '(Belum Dipetakan)') AS provinsi_label,
+          COUNT(*) AS total_sedang_dikerjakan,
+          GROUP_CONCAT(DISTINCT assigned_petugas) AS petugas_list
+        FROM master_jamaah
+        WHERE status_perbaikan = 'PROSES_PERBAIKAN'
+        GROUP BY provinsi_code, provinsi_label
+        ORDER BY total_sedang_dikerjakan DESC
+      `);
+
       const petugasList = JSON.parse(dbManager.getSetting('petugas_list', '[]'));
 
       res.json({
@@ -1195,6 +1208,7 @@ function createServerApp(dbManager, options = {}) {
         },
         rekapPetugas,
         rekapPerProvinsi,
+        inProgressByProvince,
         bebanHarianPetugas,
         detailRows,
         petugasList
@@ -1360,6 +1374,70 @@ function createServerApp(dbManager, options = {}) {
       res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
       res.setHeader('X-Assigned-Count', String(assignedRows.length));
       res.setHeader('X-Fair-Distribution', JSON.stringify(summaryByPetugas.map((s) => `${s.petugas}:${s.count}`)));
+      await wb.xlsx.write(res);
+      res.end();
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Kembalikan data 'PROSES_PERBAIKAN' pada 1 Provinsi kembali ke antrean 'BELUM_DIBAGI' agar bisa dibagi ulang
+  app.post('/api/perbaikan/unassign-province', (req, res) => {
+    try {
+      const provCode = Number(req.body?.provinsi_code || 0);
+      const cond = provCode > 0 ? 'WHERE status_perbaikan = \'PROSES_PERBAIKAN\' AND provinsi_code = ?' : 'WHERE status_perbaikan = \'PROSES_PERBAIKAN\'';
+      const params = provCode > 0 ? [provCode] : [];
+      const rows = dbManager.all(`SELECT nomor_porsi FROM master_jamaah ${cond}`, params);
+      const now = new Date().toISOString();
+      for (const r of rows) {
+        dbManager.run(
+          `UPDATE master_jamaah SET status_perbaikan = 'BELUM_DIBAGI', assigned_petugas = '', assigned_date = '', updated_at = ? WHERE nomor_porsi = ?`,
+          [now, r.nomor_porsi]
+        );
+      }
+      dbManager.save();
+      res.json({ ok: true, returnedCount: rows.length });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Unduh ulang file Excel tugas untuk data 'PROSES_PERBAIKAN' pada 1 Provinsi
+  app.get('/api/perbaikan/export-assigned', async (req, res) => {
+    try {
+      const provCode = Number(req.query.provinsi_code || 0);
+      if (!provCode) return res.status(400).json({ error: 'Pilih 1 Provinsi terlebih dahulu.' });
+      const provObj = getProvinceByCode(provCode);
+      const provLabel = provObj ? provObj.label : `PROVINSI_${provCode}`;
+      const rows = dbManager.all(
+        `SELECT * FROM master_jamaah WHERE status_perbaikan = 'PROSES_PERBAIKAN' AND provinsi_code = ? ORDER BY assigned_petugas ASC, kabupaten ASC, nomor_porsi ASC`,
+        [provCode]
+      );
+      if (rows.length === 0) return res.status(404).json({ error: 'Tidak ada data sedang dikerjakan pada provinsi ini.' });
+
+      const byP = new Map();
+      for (const r of rows) {
+        const p = r.assigned_petugas || 'Petugas';
+        if (!byP.has(p)) byP.set(p, { petugas: p, count: 0, kabSet: new Set() });
+        byP.get(p).count++;
+        if (r.kabupaten) byP.get(p).kabSet.add(r.kabupaten);
+      }
+      const summaryByPetugas = Array.from(byP.values()).map((x) => ({
+        petugas: x.petugas,
+        count: x.count,
+        kabupatens: Array.from(x.kabSet)
+      }));
+
+      const today = new Date().toISOString().slice(0, 10);
+      const wb = await buildFairAssignWorkbook({
+        provinceLabel: provLabel,
+        tanggal: today,
+        detailRows: rows,
+        summaryByPetugas
+      });
+      const fname = `TUGAS_PERBAIKAN_${provLabel.replace(/[^a-zA-Z0-9]/g, '_')}_${today}_${rows.length}data.xlsx`;
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
       await wb.xlsx.write(res);
       res.end();
     } catch (err) {

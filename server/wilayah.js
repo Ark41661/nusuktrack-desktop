@@ -70,12 +70,13 @@ const KABUPATEN_TO_PROVINCE = {
   'BANDAR LAMPUNG': 8, 'METRO': 8, 'LAMPUNG': 8, 'MESUJI': 8, 'PESAWARAN': 8, 'PESISIR BARAT': 8,
   'PRINGSEWU': 8, 'TANGGAMUS': 8, 'TULANG BAWANG': 8, 'WAY KANAN': 8,
   // 9. DKI JAKARTA
-  'JAKARTA': 9, 'KEPULAUAN SERIBU': 9,
+  'JAKARTA': 9, 'KEPULAUAN SERIBU': 9, 'JAKPUS': 9, 'JAKSEL': 9, 'JAKTIM': 9, 'JAKBAR': 9, 'JAKUT': 9,
+  'JAKARTA PUSAT': 9, 'JAKARTA SELATAN': 9, 'JAKARTA TIMUR': 9, 'JAKARTA BARAT': 9, 'JAKARTA UTARA': 9,
   // 10. JAWA BARAT
   'BANDUNG': 10, 'BEKASI': 10, 'BOGOR': 10, 'CIMAHI': 10, 'CIREBON': 10, 'DEPOK': 10,
   'SUKABUMI': 10, 'TASIKMALAYA': 10, 'BANJAR': 10, 'CIAMIS': 10, 'CIANJUR': 10, 'GARUT': 10,
   'INDRAMAYU': 10, 'KARAWANG': 10, 'KUNINGAN': 10, 'MAJALENGKA': 10, 'PANGANDARAN': 10,
-  'PURWAKARTA': 10, 'SUBANG': 10, 'SUMEDANG': 10,
+  'PURWAKARTA': 10, 'SUBANG': 10, 'SUMEDANG': 10, 'JABAR': 10,
   // 11. JAWA TENGAH
   'SEMARANG': 11, 'SURAKARTA': 11, 'SOLO': 11, 'MAGELANG': 11, 'PEKALONGAN': 11, 'SALATIGA': 11,
   'TEGAL': 11, 'BANJARNEGARA': 11, 'BANYUMAS': 11, 'BATANG': 11, 'BLORA': 11, 'BOYOLALI': 11,
@@ -140,7 +141,7 @@ const KABUPATEN_TO_PROVINCE = {
   // 27. BANGKA BELITUNG
   'PANGKALPINANG': 27, 'PANGKAL PINANG': 27, 'BANGKA': 27, 'BELITUNG': 27,
   // 28. BANTEN
-  'SERANG': 28, 'CILEGON': 28, 'TANGERANG': 28, 'LEBAK': 28, 'PANDEGLANG': 28,
+  'SERANG': 28, 'CILEGON': 28, 'TANGERANG': 28, 'TANGSEL': 28, 'LEBAK': 28, 'PANDEGLANG': 28, 'BANTEN': 28,
   // 29. GORONTALO
   'GORONTALO': 29, 'BOALEMO': 29, 'BONE BOLANGO': 29, 'PAHUWATO': 29, 'POHUWATO': 29,
   // 30. MALUKU UTARA
@@ -211,10 +212,27 @@ function resolveProvinceFromKabupaten(kabText, fallbackProvCode = null) {
   return null;
 }
 
+// Fallback terakhir: 2 digit awal Nomor Porsi SISKOHAT -> kode provinsi baku (hanya dipakai jika kolom Provinsi & Kabupaten kosong)
+const PORSI_PREFIX_TO_PROVINCE = {
+  '01': 1, '02': 2, '03': 3, '04': 4, '05': 5, '06': 6, '07': 7, '08': 8,
+  '09': 9, '10': 10, '11': 11, '12': 12, '13': 13, '14': 14, '15': 15, '16': 16,
+  '17': 17, '18': 18, '19': 19, '20': 20, '21': 21, '22': 22, '23': 23, '24': 24,
+  '25': 25, '26': 26, '27': 27, '28': 28, '29': 29, '30': 30, '31': 31, '32': 32,
+  '33': 33, '34': 34, '35': 29, '36': 30, '37': 31, '38': 32, '39': 33, '40': 34
+};
+
+function resolveProvinceFromPorsiPrefix(nomorPorsi) {
+  const s = String(nomorPorsi || '').trim();
+  if (!/^\d{10}$/.test(s)) return null;
+  const code = PORSI_PREFIX_TO_PROVINCE[s.slice(0, 2)];
+  return code ? getProvinceByCode(code) : null;
+}
+
 module.exports = {
   PROVINCES,
   normalizeText,
   getProvinceByCode,
   resolveProvinceFromName,
-  resolveProvinceFromKabupaten
+  resolveProvinceFromKabupaten,
+  resolveProvinceFromPorsiPrefix
 };
