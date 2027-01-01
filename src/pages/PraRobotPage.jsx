@@ -48,7 +48,7 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
       const res = await apiPostForm('/api/pra-robot/import-siskohat', fd);
       setImportRes(res);
       showToast(
-        `Import SISKOHAT selesai: ${res.inserted} baru masuk, ${res.duplicateSkipped} duplikat dilewati, ${res.formatErrors} error format.`
+        `Import SISKOHAT selesai: ${res.inserted} siap robot (${res.autoFixed9Digit || 0} auto-fix 9→10 digit), ${res.duplicateSkipped} duplikat dilewati, ${res.formatErrors} error.`
       );
       onDataChanged();
       loadQueueAndBatches();
@@ -100,7 +100,20 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
     try {
       const q = importRes?.vaultId ? `?vault_id=${importRes.vaultId}` : '';
       await downloadFileFromApi(`/api/pra-robot/precheck-errors/export${q}`, 'ERROR_FORMAT_PRECHECK.xlsx');
-      showToast('Daftar error format (9 digit / paspor kosong) berhasil di-export.');
+      showToast('Daftar error format berhasil di-export.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDownloadConvertedPraRobot = async () => {
+    if (!importRes?.vaultId) return;
+    try {
+      const fname = await downloadFileFromApi(
+        `/api/pra-robot/import-vault/${importRes.vaultId}/export-pra-robot`,
+        `PRA_ROBOT_${importRes.filename}`
+      );
+      showToast(`File hasil konversi Pra-Robot siap pakai berhasil diunduh: ${fname}`);
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -119,20 +132,20 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
         {/* Card 1: Import SISKOHAT */}
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-800">1. Import Excel Mentah SISKOHAT</h2>
-            <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-semibold">
-              Pre-Check 10 Digit
+            <h2 className="text-sm font-bold text-slate-800">1. Import Excel Mentah SISKOHAT (25 Kolom / Standar)</h2>
+            <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">
+              Auto-Fix 9→10 Digit ("0"&amp;Porsi)
             </span>
           </div>
 
           <label className="block text-xs space-y-1">
-            <span className="text-slate-600 font-medium">Provinsi Fallback (opsional — otomatis terbaca dari Kabupaten)</span>
+            <span className="text-slate-600 font-medium">Provinsi Fallback (opsional — otomatis terbaca dari kolom Propinsi / Kabupaten)</span>
             <select
               value={fallbackProv}
               onChange={(e) => setFallbackProv(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 outline-none"
             >
-              <option value="">-- Deteksi Otomatis dari Kolom Kabupaten --</option>
+              <option value="">-- Deteksi Otomatis dari Kolom Propinsi / Kabupaten --</option>
               {provinces.map((p) => (
                 <option key={p.code} value={p.code}>
                   {p.code}. {p.label}
@@ -144,10 +157,10 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
           <label className="block border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-xl p-6 text-center cursor-pointer transition bg-slate-50/50">
             <Upload className="w-7 h-7 text-emerald-600 mx-auto mb-2" />
             <div className="text-sm font-semibold text-slate-800">
-              {uploading ? 'Sedang memindai & menyimpan ke database...' : 'Pilih File Excel (.xlsx / .csv) Tarikan SISKOHAT'}
+              {uploading ? 'Sedang konversi, auto-fix 9 digit & menyimpan...' : 'Pilih File Excel Mentah SISKOHAT (.xlsx / .csv)'}
             </div>
             <div className="text-xs text-slate-500 mt-1">
-              Kolom didukung: No | kloter | Kode Porsi / Nomor Porsi | Nama | Nomor Paspor | Kabupaten
+              Otomatis membaca format 25 kolom SISKOHAT (Kode Porsi, Nama, Nomor Paspor, Propinsi, Kabupaten) &amp; menambah &quot;0&quot; jika 9 digit
             </div>
             <input
               type="file"
@@ -167,13 +180,17 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
                 <span className="truncate">Hasil: {importRes.filename}</span>
                 <span className="text-emerald-700 shrink-0">Arsip Vault Tersimpan</span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="bg-white border border-slate-200 rounded-lg p-2.5">
                   <div className="text-slate-500">Siap Robot</div>
                   <div className="text-lg font-bold font-mono text-emerald-600">{importRes.inserted}</div>
                 </div>
+                <div className="bg-white border border-indigo-200 rounded-lg p-2.5">
+                  <div className="text-slate-500">Auto-Fix 9→10</div>
+                  <div className="text-lg font-bold font-mono text-indigo-600">{importRes.autoFixed9Digit || 0}</div>
+                </div>
                 <div className="bg-white border border-slate-200 rounded-lg p-2.5">
-                  <div className="text-slate-500">Duplikat Dilewati</div>
+                  <div className="text-slate-500">Duplikat</div>
                   <div className="text-lg font-bold font-mono text-amber-600">{importRes.duplicateSkipped}</div>
                 </div>
                 <div className="bg-white border border-slate-200 rounded-lg p-2.5">
@@ -181,15 +198,25 @@ export default function PraRobotPage({ provinces, refreshTick, showToast, onData
                   <div className="text-lg font-bold font-mono text-rose-600">{importRes.formatErrors}</div>
                 </div>
               </div>
-              {importRes.formatErrors > 0 && (
-                <button
-                  onClick={handleDownloadErrors}
-                  className="inline-flex items-center gap-1.5 text-rose-600 font-semibold hover:underline"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  Export {importRes.formatErrors} Baris Error Format (9 digit / Paspor kosong)
-                </button>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {importRes.inserted > 0 && (
+                  <button
+                    onClick={handleDownloadConvertedPraRobot}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download Langsung Excel Pra-Robot ({importRes.inserted} data)
+                  </button>
+                )}
+                {importRes.formatErrors > 0 && (
+                  <button
+                    onClick={handleDownloadErrors}
+                    className="inline-flex items-center gap-1.5 text-rose-600 font-semibold hover:underline"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    Export {importRes.formatErrors} Error Format
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

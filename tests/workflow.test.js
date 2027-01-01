@@ -55,7 +55,49 @@ async function runTests() {
   const baseUrl = `http://127.0.0.1:${port}`;
 
   try {
-    console.log('1. Menguji Import SISKOHAT (Pre-Check 10 digit, Duplikat, Auto-Mapping Provinsi)...');
+    console.log('1. Menguji Import SISKOHAT Mentah 25 Kolom (Auto-Fix 9->10 Digit, Duplikat, Propinsi, Nomor Paspor)...');
+    const siskohatRaw25Path = path.join(tmpRoot, 'SISKOHAT_MENTAH_25KOLOM.xlsx');
+    await createSampleExcel(
+      siskohatRaw25Path,
+      [
+        'No', 'Kode Porsi', 'Nama', 'NIK', 'Nomor Paspor', 'Tanggal Lahir', 'Umur', 'Status Lunas',
+        'Tgl Lunas', 'Tgl Paspor Expired', 'Propinsi', 'Kabupaten', 'Paspor', 'Endorsement',
+        'Pelunasan', 'Vaksin', 'KITAS', 'Dokumen Pendukung', 'Foto', 'Vaksinasi Covid19',
+        'Tanggal Verifikasi', 'Verifikasi', 'Petugas Verifikasi', 'Keterangan', 'Biovisa'
+      ],
+      [
+        [
+          1, '100849199', 'TEUKU HASAN', '110101197001010001', 'X9988776', '1970-01-01', 56, 'LUNAS',
+          '2025-12-01', '2031-05-01', 'ACEH', 'KOTA BANDA ACEH', 'ADA', '-', 'ADA', 'ADA', '-', '-', 'ADA', 'ADA',
+          '2025-12-10', 'OK', 'Verifikator 1', '', 'OK'
+        ],
+        [
+          2, '1008491', 'ERROR 7 DIGIT', '110101197001010002', 'X1111111', '1970-01-01', 56, 'LUNAS',
+          '2025-12-01', '2031-05-01', 'ACEH', 'KOTA BANDA ACEH', 'ADA', '-', 'ADA', 'ADA', '-', '-', 'ADA', 'ADA',
+          '2025-12-10', 'OK', 'Verifikator 1', '', 'OK'
+        ]
+      ]
+    );
+
+    const impRaw = await postMultipart(baseUrl, '/api/pra-robot/import-siskohat', 'file', siskohatRaw25Path);
+    assert.strictEqual(impRaw.status, 200);
+    assert.strictEqual(impRaw.data.inserted, 1, 'Data 9-digit harus otomatis diperbaiki jadi 10-digit dan masuk');
+    assert.strictEqual(impRaw.data.autoFixed9Digit, 1, 'autoFixed9Digit harus 1');
+    assert.strictEqual(impRaw.data.formatErrors, 1, 'Data 7-digit tetap masuk error format');
+
+    // Verifikasi konversi langsung 1-klik ke Excel Pra-Robot (Kode Porsi jadi 0100849199 & Nomor Paspor X9988776 bukan ADA)
+    const convRes = await fetch(`${baseUrl}/api/pra-robot/import-vault/${impRaw.data.vaultId}/export-pra-robot`);
+    assert.strictEqual(convRes.status, 200);
+    const convBuf = Buffer.from(await convRes.arrayBuffer());
+    const convPath = path.join(tmpRoot, 'PRA_ROBOT_CONVERTED.xlsx');
+    fs.writeFileSync(convPath, convBuf);
+    const wbConv = new ExcelJS.Workbook();
+    await wbConv.xlsx.readFile(convPath);
+    const wsConv = wbConv.getWorksheet('Pra-Robot');
+    assert.strictEqual(wsConv.getCell('C2').value, '0100849199', 'Kode Porsi 9 digit wajib jadi "0" + noporsi (10 digit teks)');
+    assert.strictEqual(wsConv.getCell('E2').value, 'X9988776', 'Nomor Paspor tidak boleh tertimpa kolom Paspor ("ADA")');
+
+    // Lanjut uji import Kab. Bekasi standar
     const siskohatPath = path.join(tmpRoot, 'SISKOHAT_BEKASI.xlsx');
     await createSampleExcel(
       siskohatPath,
@@ -67,7 +109,7 @@ async function runTests() {
         [4, 'JKS-01', '1000849104', 'SLAMET RIYADI', 'E7120491', 'KAB. BEKASI', '', ''],
         [5, 'JKS-01', '1000849105', 'SUDARMAN', 'X5501928', 'KAB. BEKASI', '', ''],
         [6, 'JKS-01', '1000849101', 'ABDUL RAHMAN DUPLIKAT', 'X1029384', 'KAB. BEKASI', '', ''], // duplikat
-        [7, 'JKS-01', '100084919', 'ERROR 9 DIGIT', 'E1112223', 'KAB. BEKASI', '', ''] // 9 digit error!
+        [7, 'JKS-01', '10008491', 'ERROR 8 DIGIT', 'E1112223', 'KAB. BEKASI', '', ''] // 8 digit error!
       ]
     );
 
@@ -75,12 +117,12 @@ async function runTests() {
     assert.strictEqual(imp1.status, 200);
     assert.strictEqual(imp1.data.inserted, 5, 'Harus 5 data valid yang masuk');
     assert.strictEqual(imp1.data.duplicateSkipped, 1, 'Harus 1 duplikat dilewati');
-    assert.strictEqual(imp1.data.formatErrors, 1, 'Harus 1 error 9-digit terdeteksi');
+    assert.strictEqual(imp1.data.formatErrors, 1, 'Harus 1 error 8-digit terdeteksi');
 
     // Uji penolakan file hash ganda
     const impDup = await postMultipart(baseUrl, '/api/pra-robot/import-siskohat', 'file', siskohatPath);
     assert.strictEqual(impDup.status, 409, 'File identik kedua kali harus ditolak');
-    console.log('   OK: Pre-Check 9-digit, deduplikasi, dan hash anti-import ganda lolos.');
+    console.log('   OK: Konversi 25-kolom SISKOHAT, auto-fix 9->10 digit, deduplikasi, dan hash anti-import ganda lolos.');
 
     console.log('2. Menguji Pra-Robot Batch Splitter...');
     const batchRes = await fetch(`${baseUrl}/api/pra-robot/create-batch`, {

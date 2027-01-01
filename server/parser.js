@@ -27,11 +27,17 @@ function sanitizeNomorPorsi(raw) {
 
 function validatePreCheck(row) {
   const errors = [];
-  const porsi = sanitizeNomorPorsi(row.nomor_porsi);
+  let porsi = sanitizeNomorPorsi(row.nomor_porsi);
+  let autoPaddedZero = false;
+
   if (!porsi) {
     errors.push('Nomor Porsi kosong');
+  } else if (/^\d{9}$/.test(porsi)) {
+    // Auto-fix: jika 9 digit (angka 0 di depan hilang oleh Excel), otomatis jadikan 10 digit ("0" & noporsi)
+    porsi = `0${porsi}`;
+    autoPaddedZero = true;
   } else if (!/^\d{10}$/.test(porsi)) {
-    errors.push(`Nomor Porsi tidak 10 digit (${porsi.length} karakter: "${porsi}")`);
+    errors.push(`Nomor Porsi tidak 9/10 digit (${porsi.length} karakter: "${porsi}")`);
   }
 
   const nama = String(row.nama || '').trim();
@@ -47,6 +53,7 @@ function validatePreCheck(row) {
   return {
     valid: errors.length === 0,
     nomor_porsi: porsi,
+    autoPaddedZero,
     errors
   };
 }
@@ -190,22 +197,54 @@ function classifyPerbaikanStatus(rawStatus, rawKeterangan = '') {
 
 /**
  * Auto-mapping nama kolom header Excel ke field internal.
+ * Presisi terhadap format 25 kolom SISKOHAT mentah (Propinsi, Nomor Paspor vs Paspor/Tgl Paspor Expired,
+ * Status vs Status Lunas, Petugas vs Petugas Verifikasi) maupun format Pra-Robot & Laporan Harian.
  */
 function detectColumnMap(headers) {
   const map = {};
   headers.forEach((rawHeader, index) => {
     const h = normalizeText(rawHeader);
     if (!h) return;
-    if (h.includes('PORSI')) map.nomor_porsi = index;
-    else if (h === 'KLOTER' || h.includes('KLOTER')) map.kloter = index;
-    else if (h === 'NAMA' || h.includes('NAMA JAMAAH') || h.includes('NAMA LENGKAP')) map.nama = index;
-    else if (h.includes('PASPOR')) map.nomor_paspor = index;
-    else if (h.includes('KABUPATEN') || h.includes('KAB/KOTA') || h.includes('KOTA')) map.kabupaten = index;
-    else if (h.includes('PROVINSI') || h === 'PROV') map.provinsi = index;
-    else if (h.includes('PETUGAS') || h.includes('OPERATOR') || h.includes('STAF')) map.petugas = index;
-    else if (h === 'STATUS' || h.includes('STATUS')) map.status = index;
-    else if (h.includes('KETERANGAN') || h.includes('CATATAN') || h.includes('KET')) map.keterangan = index;
+
+    if (h.includes('PORSI')) {
+      if (map.nomor_porsi === undefined) map.nomor_porsi = index;
+    } else if (h === 'KLOTER' || h.includes('KLOTER')) {
+      map.kloter = index;
+    } else if (h === 'NAMA' || h === 'NAMA JAMAAH' || h === 'NAMA LENGKAP') {
+      map.nama = index;
+    } else if (h === 'NOMOR PASPOR' || h === 'NO PASPOR' || h === 'NO. PASPOR' || h === 'NO_PASPOR') {
+      map.nomor_paspor = index;
+    } else if (h === 'KABUPATEN' || h === 'KAB/KOTA' || h === 'KABUPATEN/KOTA' || h === 'KOTA') {
+      map.kabupaten = index;
+    } else if (h === 'PROPINSI' || h === 'PROVINSI' || h === 'PROV') {
+      map.provinsi = index;
+    } else if (h === 'PETUGAS' || h === 'OPERATOR' || h === 'STAF') {
+      map.petugas = index;
+    } else if (h === 'STATUS' || h === 'STATUS ROBOT' || h === 'STATUS HARIAN') {
+      map.status = index;
+    } else if (h === 'KETERANGAN' || h === 'CATATAN' || h === 'KET') {
+      map.keterangan = index;
+    } else if (h === 'NIK') {
+      map.nik = index;
+    } else if (h === 'FOTO') {
+      map.foto = index;
+    } else if (h === 'ENDORSEMENT') {
+      map.endorsement = index;
+    } else if (h === 'BIOVISA') {
+      map.biovisa = index;
+    } else if (h === 'VERIFIKASI') {
+      map.verifikasi = index;
+    }
   });
+
+  // Fallback jika file tidak punya header 'NOMOR PASPOR' melainkan hanya 'PASPOR' (bukan file 25 kolom SISKOHAT)
+  if (map.nomor_paspor === undefined) {
+    headers.forEach((rawHeader, index) => {
+      const h = normalizeText(rawHeader);
+      if (h === 'PASPOR') map.nomor_paspor = index;
+    });
+  }
+
   return map;
 }
 

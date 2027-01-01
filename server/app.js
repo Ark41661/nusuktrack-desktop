@@ -243,6 +243,7 @@ function createServerApp(dbManager, options = {}) {
       let inserted = 0;
       let duplicateSkipped = 0;
       let formatErrors = 0;
+      let autoFixed9Digit = 0;
       const seenInFile = new Set();
 
       for (const rec of records) {
@@ -270,6 +271,10 @@ function createServerApp(dbManager, options = {}) {
             ]
           );
           continue;
+        }
+
+        if (check.autoPaddedZero) {
+          autoFixed9Digit++;
         }
 
         const porsi = check.nomor_porsi;
@@ -306,7 +311,15 @@ function createServerApp(dbManager, options = {}) {
         dbManager.run(
           `INSERT INTO status_history (nomor_porsi, jalur, status_lama, status_baru, sumber, keterangan, aktor, vault_id, created_at)
            VALUES (?, 'NUSUK', '', 'BELUM_PROSES', 'IMPORT_SISKOHAT', ?, ?, ?, ?)`,
-          [porsi, `Import file ${file.originalname}`, aktor, vaultId, now]
+          [
+            porsi,
+            check.autoPaddedZero
+              ? `Import file ${file.originalname} (Auto-fix 9→10 digit: 0+${rec.nomor_porsi})`
+              : `Import file ${file.originalname}`,
+            aktor,
+            vaultId,
+            now
+          ]
         );
         inserted++;
       }
@@ -324,10 +337,45 @@ function createServerApp(dbManager, options = {}) {
         totalRows: records.length,
         inserted,
         duplicateSkipped,
-        formatErrors
+        formatErrors,
+        autoFixed9Digit
       });
     } catch (err) {
       if (file && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Export langsung hasil konversi SISKOHAT mentah (vaultId) menjadi Excel format Pra-Robot siap jalan
+  app.get('/api/pra-robot/import-vault/:vaultId/export-pra-robot', async (req, res) => {
+    try {
+      const vaultId = Number(req.params.vaultId);
+      const vault = dbManager.get('SELECT * FROM import_vault WHERE id = ?', [vaultId]);
+      if (!vault) return res.status(404).json({ error: 'Riwayat import tidak ditemukan.' });
+
+      const rows = dbManager.all(
+        `
+        SELECT m.*
+        FROM status_history sh
+        JOIN master_jamaah m ON m.nomor_porsi = sh.nomor_porsi
+        WHERE sh.vault_id = ? AND sh.sumber = 'IMPORT_SISKOHAT'
+        ORDER BY sh.id ASC
+      `,
+        [vaultId]
+      );
+
+      if (rows.length === 0) {
+        return res.status(404).json({ error: 'Tidak ada data baru pada file import tersebut.' });
+      }
+
+      const wb = await buildPraRobotWorkbook(rows);
+      const baseName = vault.original_filename.replace(/\.(xlsx|csv)$/i, '');
+      const fname = `PRA_ROBOT_${baseName}_${rows.length}data.xlsx`;
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+      await wb.xlsx.write(res);
+      res.end();
+    } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
