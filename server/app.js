@@ -700,7 +700,7 @@ function createServerApp(dbManager, options = {}) {
   });
 
   // ==================== MODUL PASCA-ROBOT (IMPORT MASSAL & REKONSILIASI) ====================
-  app.post('/api/pasca-robot/import', upload.array('files', 30), async (req, res) => {
+  app.post('/api/pasca-robot/import', upload.array('files', 500), async (req, res) => {
     const files = req.files || [];
     if (files.length === 0) return res.status(400).json({ error: 'Minimal 1 file Excel hasil robot wajib diunggah.' });
 
@@ -1907,6 +1907,16 @@ function createServerApp(dbManager, options = {}) {
 
   // Daftarkan rute Smart Import (Auto-Scan & Auto-Route)
   registerSmartImportRoutes(app, dbManager, upload);
+
+  // Global JSON Error Handler (mencegah HTML HTTP 500 polos dari multer/express)
+  app.use((err, req, res, _next) => {
+    const status = err.status || (err.name === 'MulterError' ? 400 : 500);
+    const msg =
+      err.code === 'LIMIT_UNEXPECTED_FILE'
+        ? 'Jumlah file yang dipilih terlalu banyak sekaligus. Silakan coba lagi.'
+        : err.message || 'Terjadi kesalahan saat memproses file.';
+    res.status(status).json({ ok: false, error: msg });
+  });
 
   return app;
 }

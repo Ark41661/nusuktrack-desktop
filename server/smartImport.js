@@ -110,7 +110,7 @@ function registerSmartImportRoutes(app, dbManager, upload) {
   const pendingScans = new Map();
 
   // ==================== 1. AUTO-SCAN + DATABASE DIFF PREVIEW ====================
-  app.post('/api/smart-import/scan', upload.array('files', 30), async (req, res) => {
+  app.post('/api/smart-import/scan', upload.array('files', 500), async (req, res) => {
     const files = req.files || [];
     if (files.length === 0) {
       return res.status(400).json({ error: 'Pilih minimal 1 file Excel (.xlsx / .xls / .csv) untuk dipindai.' });
@@ -322,11 +322,15 @@ function registerSmartImportRoutes(app, dbManager, upload) {
 
         const { records } = await readExcelFile(meta.stagedPath, meta.isCsv);
         const tipeImport = route === 'PERBAIKAN' ? 'HASIL_PERBAIKAN' : route === 'PASCA_ROBOT' ? 'HASIL_ROBOT' : 'SISKOHAT';
-        const storedFilename = `${today}_${tipeImport}_${Date.now()}_${meta.originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const storedFilename = `${today}_${tipeImport}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}_${meta.originalFilename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
         const storedPath = path.join(dbManager.vaultDir, storedFilename);
         fs.copyFileSync(meta.stagedPath, storedPath);
 
-        const effectiveHash = existingVault ? `${meta.fileHash}_${Date.now()}` : meta.fileHash;
+        const effectiveHash = existingVault
+          ? `${meta.fileHash}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
+          : meta.fileHash;
+        dbManager.run('BEGIN TRANSACTION');
+        try {
         dbManager.run(
           `INSERT INTO import_vault (file_hash, original_filename, stored_filename, stored_path, tipe_import, total_rows, aktor, imported_at)
            VALUES (?, ?, ?, ?, ?, ?, 'Smart Import', ?)`,
@@ -696,7 +700,10 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             else if (statusHasil === 'TOLAK_VERIFIKASI') st.tolakVerifikasi++;
           }
 
-          dbManager.setSetting('petugas_list', JSON.stringify(Array.from(petugasSet)));
+          dbManager.run(
+            `INSERT OR REPLACE INTO app_meta (key, value) VALUES ('petugas_list', ?)`,
+            [JSON.stringify(Array.from(petugasSet))]
+          );
           dbManager.run(
             `UPDATE import_vault SET inserted_rows = ?, updated_rows = ?, skipped_rows = ? WHERE id = ?`,
             [st.newlyInserted, st.editPaspor + st.tolakPaspor + st.tolakVerifikasi, st.skipped, vaultId]
@@ -709,6 +716,18 @@ function registerSmartImportRoutes(app, dbManager, upload) {
             vaultId,
             summaryText: `Laporan Perbaikan: ${st.editPaspor} Edit Paspor, ${st.tolakPaspor} Tolak Paspor (Kanwil), ${st.tolakVerifikasi} Tolak Verifikasi.`,
             stats: st
+          });
+        }
+
+        dbManager.run('COMMIT');
+        } catch (fileErr) {
+          try { dbManager.run('ROLLBACK'); } catch { /* ignore */ }
+          results.push({
+            scanId: item.scanId,
+            filename: meta.originalFilename,
+            targetRoute: route,
+            ok: false,
+            error: `Gagal memproses file ini: ${fileErr.message}`
           });
         }
 

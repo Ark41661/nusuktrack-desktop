@@ -21,6 +21,7 @@ const ROUTE_META = {
 export default function SmartImportPage({ provinces, showToast, onDataChanged, onNavigate }) {
   const [scanning, setScanning] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [progressText, setProgressText] = useState('');
   const [scannedItems, setScannedItems] = useState([]);
   const [commitResults, setCommitResults] = useState([]);
   const [defaultTanggal, setDefaultTanggal] = useState(new Date().toISOString().slice(0, 10));
@@ -28,24 +29,34 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
 
   const handleScanFiles = async (fileList) => {
     if (!fileList || fileList.length === 0) return;
+    const allFiles = Array.from(fileList);
     setScanning(true);
     setCommitResults([]);
+    const collected = [];
+    const CHUNK_SIZE = 10;
+
     try {
-      const fd = new FormData();
-      Array.from(fileList).forEach((f) => fd.append('files', f));
-      const res = await apiPostForm('/api/smart-import/scan', fd);
-      const enriched = (res.scans || []).map((s) => ({
-        ...s,
-        provinsi_code: '',
-        tanggal: defaultTanggal,
-        allow_duplicate_file: false
-      }));
-      setScannedItems(enriched);
-      showToast(`${enriched.length} file berhasil dibaca. Silakan periksa ringkasannya lalu klik Simpan.`);
+      for (let i = 0; i < allFiles.length; i += CHUNK_SIZE) {
+        const chunk = allFiles.slice(i, i + CHUNK_SIZE);
+        setProgressText(`Membaca file ${Math.min(i + chunk.length, allFiles.length)} dari ${allFiles.length}...`);
+        const fd = new FormData();
+        chunk.forEach((f) => fd.append('files', f));
+        const res = await apiPostForm('/api/smart-import/scan', fd);
+        const enriched = (res.scans || []).map((s) => ({
+          ...s,
+          provinsi_code: '',
+          tanggal: defaultTanggal,
+          allow_duplicate_file: false
+        }));
+        collected.push(...enriched);
+        setScannedItems([...collected]);
+      }
+      showToast(`${collected.length} file berhasil dibaca. Silakan periksa ringkasannya lalu klik Simpan.`);
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       setScanning(false);
+      setProgressText('');
     }
   };
 
@@ -65,25 +76,34 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
     const validItems = scannedItems.filter((it) => it.scanId && !it.error);
     if (validItems.length === 0) return;
     setCommitting(true);
+    const allResults = [];
+    const CHUNK_SIZE = 5;
+
     try {
-      const res = await apiPostJson('/api/smart-import/commit', {
-        items: validItems.map((it) => ({
-          scanId: it.scanId,
-          targetRoute: it.targetRoute,
-          provinsi_code: it.provinsi_code ? Number(it.provinsi_code) : 0,
-          tanggal: it.tanggal || defaultTanggal,
-          allow_duplicate_file: it.allow_duplicate_file
-        }))
-      });
-      setCommitResults(res.results || []);
-      const okCount = (res.results || []).filter((r) => r.ok).length;
+      for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
+        const chunk = validItems.slice(i, i + CHUNK_SIZE);
+        setProgressText(`Menyimpan file ${Math.min(i + chunk.length, validItems.length)} dari ${validItems.length}...`);
+        const res = await apiPostJson('/api/smart-import/commit', {
+          items: chunk.map((it) => ({
+            scanId: it.scanId,
+            targetRoute: it.targetRoute,
+            provinsi_code: it.provinsi_code ? Number(it.provinsi_code) : 0,
+            tanggal: it.tanggal || defaultTanggal,
+            allow_duplicate_file: it.allow_duplicate_file
+          }))
+        });
+        allResults.push(...(res.results || []));
+      }
+      setCommitResults(allResults);
+      const okCount = allResults.filter((r) => r.ok).length;
       setScannedItems([]);
-      showToast(`${okCount} file berhasil disimpan ke aplikasi.`);
+      showToast(`${okCount} dari ${allResults.length} file berhasil disimpan ke aplikasi.`);
       onDataChanged();
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       setCommitting(false);
+      setProgressText('');
     }
   };
 
@@ -145,7 +165,7 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
           <UploadCloud className="w-6 h-6" />
         </div>
         <div className="text-sm font-bold text-slate-900">
-          {scanning ? 'Sedang membaca isi file Excel...' : 'Klik untuk Memilih File Excel'}
+          {scanning ? progressText || 'Sedang membaca isi file Excel...' : 'Klik untuk Memilih File Excel'}
         </div>
         <div className="text-xs text-slate-500 mt-1">
           Mendukung Excel modern (.xlsx), Excel 97–2003 (.xls), dan CSV — bisa pilih banyak file sekaligus
@@ -176,7 +196,7 @@ export default function SmartImportPage({ provinces, showToast, onDataChanged, o
               className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm inline-flex items-center gap-2 transition disabled:opacity-50"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {committing ? 'Menyimpan...' : 'Simpan Semua File'}
+              {committing ? progressText || 'Menyimpan...' : 'Simpan Semua File'}
             </button>
           </div>
 

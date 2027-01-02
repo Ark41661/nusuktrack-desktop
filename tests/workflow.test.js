@@ -454,6 +454,18 @@ async function runTests() {
     assert.strictEqual(scanMulti.scans[0].preview.tolakPaspor, 1, 'Harus mendeteksi 1 Tolak Paspor dari sheet Wulan');
     console.log('   OK: Multi-Sheet Smart Reader (lewati sheet Ringkasan + gabung lintas sheet anti-duplikat) lolos 100%!');
 
+    console.log('12. Menguji Upload Massal 35 File Sekaligus (Anti HTTP 500 > 30 file)...');
+    const bulkForm = new FormData();
+    const tinyBuf = fs.readFileSync(smartMasterPath);
+    for (let i = 1; i <= 35; i++) {
+      bulkForm.append('files', new Blob([tinyBuf]), `BULK_${String(i).padStart(2, '0')}.xlsx`);
+    }
+    const bulkRes = await fetch(`${baseUrl}/api/smart-import/scan`, { method: 'POST', body: bulkForm });
+    assert.strictEqual(bulkRes.status, 200, 'Upload 35 file sekaligus harus 200 OK (tidak boleh HTTP 500)');
+    const bulkJson = await bulkRes.json();
+    assert.strictEqual(bulkJson.scans.length, 35, 'Semua 35 file harus terpindai');
+    console.log('   OK: Upload massal 35 file sekaligus lulus tanpa HTTP 500!');
+
     console.log('\nSEMUA PENGUJIAN END-TO-END NUSUKTRACK DESKTOP BERHASIL!');
   } finally {
     server.close();
